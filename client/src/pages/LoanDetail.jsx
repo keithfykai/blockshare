@@ -57,8 +57,8 @@ export default function LoanDetail({ id }) {
   if ((!lender && r.status === 'pending') || r.status === 'approved') {
     actions.push(<button key="c" className="btn btn-danger-ghost" disabled={busy} onClick={() => setStatus('cancelled', 'Cancel this loan?')}>Cancel {r.status === 'pending' ? 'request' : 'loan'}</button>);
   }
-  const deletable = lender ? ['declined', 'cancelled'] : ['pending', 'declined', 'cancelled'];
-  if (deletable.includes(r.status) && r.status !== 'pending') {
+  // Pending requests are cancelled rather than removed, so the other side sees what happened.
+  if (['declined', 'cancelled'].includes(r.status)) {
     actions.push(<button key="x" className="btn btn-ghost" onClick={remove}>🗑 Remove from list</button>);
   }
 

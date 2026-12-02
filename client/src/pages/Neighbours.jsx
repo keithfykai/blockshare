@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useApp } from '../App.jsx';
+import { MAX_BLOCK_MEMBERS } from '../shared.js';
 import { Avatar, ErrorNote, Loading, Stars } from '../ui.jsx';
 
 export default function Neighbours() {
@@ -9,7 +10,7 @@ export default function Neighbours() {
   const [error, setError] = useState('');
   useEffect(() => { api.get('/api/users').then(setUsers).catch((e) => setError(e.message)); }, []);
   if (!users) return error ? <ErrorNote error={error} /> : <Loading />;
-  const max = meta.max_block_members ?? 10;
+  const max = meta.max_block_members ?? MAX_BLOCK_MEMBERS;
 
   return (
     <>

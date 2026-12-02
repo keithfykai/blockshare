@@ -16,7 +16,6 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.0.0",
-    "concurrently": "^10.1.0",
     "firebase-admin": "^13.10.0",
     "firebase-tools": "^15.37.0",
     "react": "^19.2.0",

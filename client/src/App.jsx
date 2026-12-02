@@ -74,7 +74,7 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
-    const t = setTimeout(() => setSlow(true), 3000); // free hosting sleeps when idle
+    const t = setTimeout(() => setSlow(true), 3000); // slow or offline connection
     api.get('/api/me').then(setMe).catch(() => setMe(null)).finally(() => clearTimeout(t));
     api.get('/api/meta').then(setMeta).catch(() => {});
   }, []);

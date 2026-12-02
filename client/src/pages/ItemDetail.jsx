@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { navigate, useApp } from '../App.jsx';
-import { addDays, Avatar, ErrorNote, fmtRange, ItemThumb, Loading, Section, Stars, StatusBadge } from '../ui.jsx';
+import { addDays, sgToday } from '../shared.js';
+import { Avatar, ErrorNote, fmtRange, ItemThumb, Loading, Section, Stars, StatusBadge } from '../ui.jsx';
 
 export default function ItemDetail({ id }) {
   const { me, meta, catOf, notify } = useApp();
   const [item, setItem] = useState(null);
   const [error, setError] = useState('');
-  const today = meta.today || new Date().toISOString().slice(0, 10);
+  const today = meta.today || sgToday();
   const [form, setForm] = useState({ start_date: today, end_date: addDays(today, 1), note: '' });
   const [busy, setBusy] = useState(false);
 

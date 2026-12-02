@@ -400,3 +400,7 @@ test('sgToday uses Singapore time (UTC+8), not UTC', () => {
   assert.equal(sgToday(new Date('2026-06-14T17:00:00Z')), '2026-06-15');
   assert.equal(sgToday(new Date('2026-06-14T15:59:00Z')), '2026-06-14');
 });
+
+test('unknown routes reject with 404', async () => {
+  await rejects(anon().request('GET', '/api/nope'), 404);
+});

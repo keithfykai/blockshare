@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, assetUrl } from '../api.js';
+import { api } from '../api.js';
 import { navigate, useApp } from '../App.jsx';
 import { ErrorNote, Loading } from '../ui.jsx';
 
@@ -20,7 +20,7 @@ export default function ItemForm({ id }) {
     api.get(`/api/items/${id}`).then((it) => {
       if (it.owner_id !== me.id) { navigate(`/item/${id}`); return; }
       setForm({ title: it.title, description: it.description, category: it.category, condition: it.condition, max_days: it.max_days, available: it.available });
-      setExistingPhoto(assetUrl(it.photo_url));
+      setExistingPhoto(it.photo_url);
     }).catch((e) => setError(e.message));
   }, [id, me.id]);
 
