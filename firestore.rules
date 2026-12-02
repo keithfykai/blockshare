@@ -113,11 +113,30 @@ service cloud.firestore {
         && request.resource.data.bookings.size() == 0
         && request.resource.data.created_at == request.time;
 
-      allow update: if signedIn()
-        && resource.data.owner_id == uid()
-        && resource.data.deleted == false
-        && validItem(request.resource.data)
-        && unchanged(['owner_id', 'block_id', 'created_at']);
+      allow update: if signedIn() && resource.data.deleted == false && (
+        (resource.data.owner_id == uid()
+          && validItem(request.resource.data)
+          && unchanged(['owner_id', 'block_id', 'created_at']))
+        || borrowerReleasesBooking(itemId));
+
+      // A borrower cancelling their approved loan drops exactly their own entry from
+      // bookings, in the same batch as the cancel, so the dates free up right away.
+      function borrowerReleasesBooking(itemId) {
+        let before = resource.data.bookings;
+        let after = request.resource.data.bookings;
+        let removed = before.removeAll(after);
+        return onlyChanged(['bookings', 'updated_at'])
+          && request.resource.data.updated_at == request.time
+          && removed.size() == 1
+          && after.size() == before.size() - 1
+          && before.hasAll(after)
+          && releasesOwnLoan(removed[0].request_id, itemId);
+      }
+      function releasesOwnLoan(reqId, itemId) {
+        let r = get(requestPath(reqId)).data;
+        return r.borrower_id == uid() && r.item_id == itemId && r.status == 'approved'
+          && getAfter(requestPath(reqId)).data.status == 'cancelled';
+      }
     }
 
     // ---------- photos (compressed data URLs, one doc per photo) ----------
