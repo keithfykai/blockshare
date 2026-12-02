@@ -11,7 +11,7 @@ import {
 } from 'firebase/firestore';
 import { createBackend } from '../client/src/backend.js';
 import { seed, clearEmulators, SEED_PASSWORD, PROJECT_ID } from '../scripts/seed.js';
-import { sgToday, addDays, MAX_BLOCK_MEMBERS } from '../client/src/shared.js';
+import { sgToday, addDays, isIsoDate, MAX_BLOCK_MEMBERS } from '../client/src/shared.js';
 
 setLogLevel('silent'); // expected PERMISSION_DENIED errors would otherwise flood the output
 const TODAY = sgToday();
@@ -275,6 +275,13 @@ describe('borrow requests / loans CRUD', () => {
     await rejects(ben.call('POST', '/api/requests', { item_id: 'steamer', start_date: TODAY, end_date: TODAY }), 404);
   });
 
+  test('impossible calendar dates are a 400, not a rules denial', async () => {
+    const ben = await as('ben');
+    const y = Number(TODAY.slice(0, 4)) + 1;
+    await rejects(ben.call('POST', '/api/requests', { item_id: 'stroller', start_date: `${y}-02-28`, end_date: `${y}-02-30` }), 400, /YYYY-MM-DD/);
+    await rejects(ben.call('POST', '/api/requests', { item_id: 'stroller', start_date: `${y}-04-31`, end_date: `${y}-05-02` }), 400, /YYYY-MM-DD/);
+  });
+
   test('rules: requests must be honest (own id, pending, valid dates, real owner)', async () => {
     const ben = await as('ben');
     const base = { item_id: 'mixer', borrower_id: 'ben', lender_id: 'aisha', block_id: '560123', start_date: TODAY, end_date: TODAY, note: '', status: 'pending', created_at: serverTimestamp(), updated_at: serverTimestamp() };
@@ -399,4 +406,11 @@ describe('ratings CRUD', () => {
 test('sgToday uses Singapore time (UTC+8), not UTC', () => {
   assert.equal(sgToday(new Date('2026-06-14T17:00:00Z')), '2026-06-15');
   assert.equal(sgToday(new Date('2026-06-14T15:59:00Z')), '2026-06-14');
+});
+
+test('isIsoDate accepts real dates only', () => {
+  for (const ok of ['2026-01-01', '2024-02-29', '2026-12-31']) assert.equal(isIsoDate(ok), true, ok);
+  for (const bad of ['2026-02-29', '2026-02-30', '2026-04-31', '2026-13-01', '2026-00-10', '2026-1-01', '20260101', '', null, 20260101]) {
+    assert.equal(isIsoDate(bad), false, String(bad));
+  }
 });
