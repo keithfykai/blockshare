@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import { AppContext } from './appContext.js';
+import { ErrorNote } from './ui.jsx';
 import Auth from './pages/Auth.jsx';
 import Onboarding from './pages/Onboarding.jsx';
 import Browse from './pages/Browse.jsx';
@@ -69,11 +70,19 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  useEffect(() => {
+  const [bootError, setBootError] = useState('');
+  const loadMe = useCallback(() => {
+    setBootError('');
     const t = setTimeout(() => setSlow(true), 3000); // slow or offline connection
-    api.get('/api/me').then(setMe).catch(() => setMe(null)).finally(() => clearTimeout(t));
-    api.get('/api/meta').then(setMeta).catch(() => {});
+    api.get('/api/me').then(setMe)
+      // only "not signed in" means logged out; anything else (offline, server error) can be retried
+      .catch((e) => (e.status === 401 ? setMe(null) : setBootError(e.message)))
+      .finally(() => clearTimeout(t));
   }, []);
+  useEffect(() => {
+    loadMe();
+    api.get('/api/meta').then(setMeta).catch(() => {});
+  }, [loadMe]);
 
   // Count of loans needing my attention (incoming pending + overdue), refreshed on navigation.
   useEffect(() => {
@@ -88,7 +97,8 @@ export default function App() {
       <div className="boot">
         <div className="center">
           <span className="spinner" /> Loading BlockShare…
-          {slow && <p className="muted small">Still connecting… check your internet connection.</p>}
+          {slow && !bootError && <p className="muted small">Still connecting… check your internet connection.</p>}
+          {bootError && <ErrorNote error={bootError} onRetry={loadMe} />}
         </div>
       </div>
     );

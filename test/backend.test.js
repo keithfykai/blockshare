@@ -18,7 +18,7 @@ import { seed, clearEmulators, SEED_PASSWORD, PROJECT_ID } from '../scripts/seed
 import { sgToday, addDays, MAX_BLOCK_MEMBERS } from '../client/src/shared.js';
 
 setLogLevel('silent'); // expected PERMISSION_DENIED errors would otherwise flood the output
-const TODAY = sgToday();
+let TODAY; // set per test, so a run that crosses Singapore midnight stays consistent
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 let apps = [];
 let n = 0;
@@ -84,6 +84,7 @@ async function denied(p) {
 }
 
 beforeEach(async () => {
+  TODAY = sgToday();
   await clearEmulators();
   await seed({ today: TODAY });
 });
@@ -706,6 +707,71 @@ describe('moderation (scripts/admin.js)', () => {
     assert.equal(await tools().sweepOrphanMessages(), 1);
     assert.equal((await adminDb().collection('requests/gone/messages').get()).size, 0);
     assert.ok((await adminDb().collection('requests/projector/messages').get()).size > 0);
+  });
+});
+
+// Regressions found in review of the #1-#10 fixes.
+describe('review regressions', () => {
+  const tools = () => adminTools({ db: adminDb(), auth: adminGetAuth(getApps()[0]) });
+  const oobFor = async (email) => (await (await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/emulator/v1/projects/${PROJECT_ID}/oobCodes`)).json())
+    .oobCodes.filter((c) => c.email === email && c.requestType === 'VERIFY_EMAIL');
+
+  test('invites die with their creator (moderator removal or self-tombstone)', async () => {
+    const fromMarcus = await inviteFrom('marcus');
+    await tools().removeMember('marcus');
+    const b1 = await verifiedSignup('puppet1@blockshare.test');
+    await rejects(b1.request('POST', '/api/blocks/join', { name: 'P1', postal_code: '560123', invite: fromMarcus }), 403);
+    assert.equal((await adminDb().doc(`blocks/560123/invites/${fromMarcus}`).get()).exists, false); // tidied up too
+    await tools().removeMember('marcus'); // re-running is safe and doesn't double-decrement
+    assert.equal((await anon().request('GET', '/api/blocks/560123')).member_count, 4);
+
+    const ben = await as('ben');
+    const fromBen = (await ben.call('POST', '/api/invites')).code;
+    const tomb = writeBatch(ben.db); // raw self-tombstone that skips the app's invite cleanup
+    tomb.update(doc(ben.db, 'blocks/560123'), { memberCount: 3 });
+    tomb.update(doc(ben.db, 'users/ben'), { name: '', unit: '', bio: '', deleted: true });
+    await tomb.commit();
+    const b2 = await verifiedSignup('puppet2@blockshare.test');
+    await rejects(b2.request('POST', '/api/blocks/join', { name: 'P2', postal_code: '560123', invite: fromBen }), 403);
+  });
+
+  test('approving for a borrower who has left (tombstone) is refused by app and rules', async () => {
+    await adminDb().doc('users/marcus').update({ name: '', unit: '', bio: '', deleted: true });
+    const a = await as('aisha');
+    await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'approved' }), 409, /left BlockShare/);
+    await denied(updateDoc(doc(a.db, 'requests/airfryer'), { status: 'approved', updated_at: serverTimestamp() }));
+  });
+
+  test('a page-load style reload after verifying keeps the user signed in (stale token)', async () => {
+    const b = anon();
+    await b.request('POST', '/api/auth/signup', { email: 'reload@blockshare.test', password: 'password123' });
+    await adminAuth().updateUser(b.auth.currentUser.uid, { emailVerified: true });
+    await b.auth.currentUser.reload(); // what Firebase does on page load: flag updated, token not refreshed
+    const st = await b.request('GET', '/api/me');
+    assert.deepEqual([st.email_verified, st.block], [true, null]);
+    await b.request('POST', '/api/blocks/join', { name: 'Reload', postal_code: '650789' });
+  });
+
+  test('logging in unverified (e.g. an account from before verification) sends a link', async () => {
+    const uid = (await adminAuth().createUser({ email: 'legacy@blockshare.test', password: 'password123' })).uid;
+    assert.ok(uid);
+    const st = await anon().request('POST', '/api/auth/login', { email: 'legacy@blockshare.test', password: 'password123' });
+    assert.equal(st.email_verified, false);
+    assert.equal((await oobFor('legacy@blockshare.test')).length, 1);
+  });
+
+  test('a self-closed account whose login survived is finished off at the next login', async () => {
+    await adminDb().doc('users/meiling').update({ name: '', unit: '', bio: '', deleted: true, self_closed: true });
+    await rejects(anon().request('POST', '/api/auth/login', { email: 'meiling@blockshare.test', password: SEED_PASSWORD }), 401, /closed/);
+    await assert.rejects(adminAuth().getUser('meiling'), (e) => e.code === 'auth/user-not-found');
+  });
+
+  test('rules: a tombstone may only be self_closed, never reopened', async () => {
+    const ml = await as('meiling');
+    const bad = writeBatch(ml.db);
+    bad.update(doc(ml.db, 'blocks/560123'), { memberCount: 4 });
+    bad.update(doc(ml.db, 'users/meiling'), { name: '', unit: '', bio: '', deleted: true, self_closed: false });
+    await denied(bad.commit());
   });
 });
 

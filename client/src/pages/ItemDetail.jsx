@@ -12,9 +12,9 @@ export default function ItemDetail({ id }) {
 }
 
 function ItemView({ item }) {
-  const { me, meta, catOf, notify } = useApp();
+  const { me, catOf, notify } = useApp();
   const [error, setError] = useState('');
-  const today = meta.today || sgToday();
+  const today = sgToday();
   const [form, setForm] = useState({ start_date: today, end_date: addDays(today, 1), note: '' });
   const [busy, setBusy] = useState(false);
 

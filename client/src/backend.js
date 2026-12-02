@@ -118,9 +118,14 @@ export function createBackend(app, { today = sgToday } = {}) {
     const u = auth.currentUser;
     if (!u) fail(401, 'Please log in');
     if (!u.emailVerified) return { user: u, profile: null };
+    // A page-load reload can flip emailVerified before the cached ID token says so; the rules
+    // read the token, so refresh it when the two disagree.
+    if (!(await u.getIdTokenResult()).claims.email_verified) await u.getIdToken(true);
     const snap = await getDoc(ref('users', u.uid));
     if (snap.exists() && snap.data().deleted) {
-      await signOut(auth); // removed from the block (account deleted or removed by a moderator)
+      // An account deletion that closed the profile but couldn't remove the login: finish it.
+      if (snap.data().self_closed) await deleteUser(u).catch(() => {});
+      await signOut(auth);
       fail(401, 'This account has been closed');
     }
     return { user: u, profile: snap.exists() ? snap.data() : null };
@@ -414,7 +419,9 @@ export function createBackend(app, { today = sgToday } = {}) {
   });
 
   on('POST', '/api/auth/login', async (_, body) => {
-    await signInWithEmailAndPassword(auth, String(body.email ?? '').trim().toLowerCase(), String(body.password ?? ''));
+    const cred = await signInWithEmailAndPassword(auth, String(body.email ?? '').trim().toLowerCase(), String(body.password ?? ''));
+    // Accounts from before email verification existed never got a link: send one now.
+    if (!cred.user.emailVerified) await sendEmailVerification(cred.user).catch(() => {});
     return meState();
   });
 
@@ -447,6 +454,9 @@ export function createBackend(app, { today = sgToday } = {}) {
           // an emptied block: the newcomer refounds it and may rename it
           t.update(b.ref, { memberCount: 1, ...(str(body.block_name, 'Block name', { max: 80 }) ? { name: blockName } : {}) });
         } else {
+          // re-checked here: someone may have founded or refilled the block since the pre-check
+          if (!invite) fail(400, 'Someone just joined this block. Ask a neighbour in it for an invite code');
+          if (!INVITE_RE.test(invite)) fail(403, 'That invite code is not valid');
           t.update(b.ref, { memberCount: n + 1 });
           t.delete(ref('blocks', postal, 'invites', invite)); // single use
           prof.invite = invite;
@@ -532,33 +542,37 @@ export function createBackend(app, { today = sgToday } = {}) {
     try {
       await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(me.email, String(b.password ?? '')));
     } catch { fail(400, 'Enter your current password to delete your account'); }
-    const reqs = await myRequests(me);
+    // Do every read first, so a refused read fails before anything has been changed.
+    const [reqs, items, invites] = await Promise.all([
+      myRequests(me),
+      getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false))),
+      getDocs(query(collection(db, 'blocks', me.block_id, 'invites'), where('created_by', '==', me.id))),
+    ]);
     if (reqs.some((d) => ACTIVE.includes(d.data().status))) fail(409, 'Finish or cancel your active loans before deleting your account');
     await deleteMyMessages(me, reqs);
-    // Listings are soft-deleted so neighbours' loan history and ratings stay intact.
-    const items = await getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false)));
+    // Listings are soft-deleted so neighbours' loan history and ratings stay intact; my open
+    // invites go too (only I can revoke them, and only while I'm a resident).
     const batch = writeBatch(db);
     closePendingRequests(batch, me, reqs);
     for (const it of items.docs.filter((d) => d.data().owner_id === me.id)) {
       batch.update(it.ref, { deleted: true, available: false, photo_id: null, updated_at: serverTimestamp() });
       if (it.data().photo_id) batch.delete(ref('photos', it.data().photo_id));
     }
+    invites.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
-    // my open invites go too (only I can revoke them, and only while I'm a resident)
-    const invites = await getDocs(query(collection(db, 'blocks', me.block_id, 'invites'), where('created_by', '==', me.id)));
-    if (invites.size) {
-      const ib = writeBatch(db);
-      invites.docs.forEach((d) => ib.delete(d.ref));
-      await ib.commit();
-    }
     // The profile becomes a blank tombstone rather than disappearing, so this login can't
     // rejoin another block; the slot in my block is freed in the same write.
     await runTransaction(db, async (t) => {
       const blk = await t.get(ref('blocks', me.block_id));
       t.update(blk.ref, { memberCount: blk.data().memberCount - 1 });
-      t.update(ref('users', me.id), { name: '', unit: '', bio: '', deleted: true });
+      t.update(ref('users', me.id), { name: '', unit: '', bio: '', deleted: true, self_closed: true });
     });
-    await deleteUser(auth.currentUser);
+    try {
+      await deleteUser(auth.currentUser);
+    } catch {
+      // The profile is already closed; the next login attempt removes the login (see session()).
+      await signOut(auth).catch(() => {});
+    }
     return { status: 204 };
   });
 
@@ -746,8 +760,9 @@ export function createBackend(app, { today = sgToday } = {}) {
       // checked before writing: the rules enforce this too, but a denied write reads as 404
       if (b.status === 'approved' && r.start_date < today()) fail(409, 'These dates have passed – ask the borrower to pick new dates');
       if (b.status === 'borrowed' && r.start_date > today()) fail(409, `This loan starts on ${r.start_date}. You can mark it handed over from then.`);
-      if (b.status === 'approved' && !(await get(ref('users', r.borrower_id)))?.exists()) {
-        fail(409, 'This neighbour has left BlockShare, so the request can no longer be approved');
+      if (b.status === 'approved') {
+        const bp = await get(ref('users', r.borrower_id));
+        if (!bp?.exists() || bp.data().deleted) fail(409, 'This neighbour has left BlockShare, so the request can no longer be approved');
       }
       let batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });

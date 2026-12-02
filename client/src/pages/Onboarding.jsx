@@ -8,7 +8,7 @@ export default function Onboarding() {
   const { me, setMe } = useApp();
   async function logout() {
     await api.post('/api/auth/logout').catch(() => {});
-    window.location.hash = '/';
+    if (!window.location.hash.startsWith('#/join')) window.location.hash = '/'; // keep an invite link
     setMe(null);
   }
   return (
@@ -45,7 +45,7 @@ function VerifyEmail() {
   return (
     <div className="card auth-card">
       <h2>Confirm your email</h2>
-      <p>We sent a link to <strong>{me.email}</strong>. Click it, then come back here.</p>
+      <p>Click the link we emailed to <strong>{me.email}</strong>, then come back here. No email? Check your spam folder or send it again.</p>
       <p className="muted small">This keeps throwaway accounts out of your block.</p>
       <ErrorNote error={error} />
       <button className="btn btn-primary btn-block" disabled={busy} onClick={check}>{busy ? 'Checking…' : "I've confirmed my email"}</button>
@@ -65,6 +65,8 @@ function JoinBlock() {
   const fromLink = inviteFromHash();
   const [form, setForm] = useState({ postal_code: fromLink.postal, invite: fromLink.code, name: '', unit: '', block_name: '' });
   const [block, setBlock] = useState(null);
+  const [lookupError, setLookupError] = useState('');
+  const [lookupTry, setLookupTry] = useState(0);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -72,9 +74,10 @@ function JoinBlock() {
   useEffect(() => {
     if (!/^\d{6}$/.test(form.postal_code)) return undefined;
     let live = true;
-    api.get(`/api/blocks/${form.postal_code}`).then((b) => live && setBlock(b)).catch(() => {});
+    setLookupError('');
+    api.get(`/api/blocks/${form.postal_code}`).then((b) => live && setBlock(b)).catch((e) => live && setLookupError(e.message));
     return () => { live = false; setBlock(null); };
-  }, [form.postal_code]);
+  }, [form.postal_code, lookupTry]);
 
   const residents = block?.exists ? block.member_count : 0;
   const needsInvite = residents > 0;
@@ -103,6 +106,7 @@ function JoinBlock() {
         <input inputMode="numeric" maxLength={6} pattern="\d{6}" required placeholder="e.g. 560123" value={form.postal_code}
           onChange={(e) => setForm({ ...form, postal_code: e.target.value.replace(/\D/g, '') })} />
       </label>
+      <ErrorNote error={lookupError} onRetry={() => setLookupTry((n) => n + 1)} />
       {block?.full && <div className="alert alert-error"><strong>{block.name}</strong> is full ({block.max_members}/{block.max_members} residents).</div>}
       {needsInvite && !block.full && (
         <>

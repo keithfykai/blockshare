@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { navigate, useApp } from '../appContext.js';
 import { fmtRange, fmtTime } from '../format.js';
+import { sgToday } from '../shared.js';
 import { Avatar, ErrorNote, ItemThumb, Loader, Section, StarPicker, StatusBadge } from '../ui.jsx';
 import { useLoad } from '../useLoad.js';
 
@@ -14,7 +15,7 @@ export default function LoanDetail({ id }) {
 }
 
 function Loan({ r, setR, reload, messages }) {
-  const { me, notify, meta } = useApp();
+  const { me, notify } = useApp();
   const { reload: reloadMessages } = messages;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -53,7 +54,7 @@ function Loan({ r, setR, reload, messages }) {
     actions.push(<button key="d" className="btn btn-danger-ghost" disabled={busy} onClick={() => setStatus('declined', 'Decline this request?')}>Decline</button>);
   }
   if (lender && r.status === 'approved') {
-    const early = r.start_date > meta.today; // can't hand over before the loan starts
+    const early = r.start_date > sgToday(); // can't hand over before the loan starts
     actions.push(<button key="b" className="btn btn-primary" disabled={busy || early} title={early ? 'You can mark it handed over once the loan starts' : undefined} onClick={() => setStatus('borrowed')}>🤝 Mark as handed over</button>);
   }
   if (lender && r.status === 'borrowed') actions.push(<button key="r" className="btn btn-primary" disabled={busy} onClick={() => setStatus('returned', 'Confirm you have the item back?')}>📦 Mark as returned</button>);
@@ -97,7 +98,7 @@ function Loan({ r, setR, reload, messages }) {
       {actions.length > 0 && <div className="actions">{actions}</div>}
       <ErrorNote error={error} />
 
-      {!lender && r.status === 'pending' && <EditDates r={r} today={meta.today} onSaved={(nr) => { setR(nr); notify('Dates updated'); }} />}
+      {!lender && r.status === 'pending' && <EditDates r={r} today={sgToday()} onSaved={(nr) => { setR(nr); notify('Dates updated'); }} />}
 
       {r.status === 'returned' && <RatingBox r={r} otherName={other.name} onChange={reload} />}
 

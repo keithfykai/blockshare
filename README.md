@@ -102,6 +102,15 @@ Recommended: in Google Cloud console → APIs & Services → Credentials, restri
 
 The production database starts empty, so create the first block by signing up.
 
+### Upgrading the live project to invites and email verification
+
+The Pages deploy doesn't include `firestore.rules`, and the new client and the new rules only work together. Upgrade in this order:
+
+1. **Deploy the rules when you merge.** Run `npm run deploy:rules` as you merge to `main`, then wait for the Pages deploy. Ask anyone with the app open to reload. Rules first is the safer order: until people reload, an open old tab fails, but no data is exposed.
+2. **Existing residents confirm their email.** Accounts made before this change aren't verified. Their next login shows the "Confirm your email" screen and sends them a link. `node scripts/admin.js --project blockshare-f77e0 list-unverified` lists who hasn't confirmed yet. Their profiles, listings and loans are kept.
+3. **Existing blocks start using invites.** Nothing to migrate. From now on, anyone joining a block that already has residents needs a code from one of them.
+4. **Clean up stranded chat messages once.** Older versions left messages behind when a request was deleted. Run `node scripts/admin.js --project blockshare-f77e0 sweep-orphan-messages` once. It reads every message, which counts against the Spark plan's daily read quota.
+
 ## Project layout
 
 ```
