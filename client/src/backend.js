@@ -273,6 +273,8 @@ export function createBackend(app, { today = sgToday } = {}) {
       last_message: sorted.at(-1)?.body ?? null,
       role: r.lender_id === me.id ? 'lender' : 'borrower',
       overdue: r.status === 'borrowed' && r.end_date < t,
+      // a pending request whose start date has passed can't be approved until the borrower picks new dates
+      expired: r.status === 'pending' && r.start_date < t,
       days_left: ACTIVE.includes(r.status) ? daysBetween(t, r.end_date) : null,
       my_rating: rating(mine),
       their_rating: rating(theirs),
@@ -604,6 +606,8 @@ export function createBackend(app, { today = sgToday } = {}) {
       const who = TRANSITIONS[r.status]?.[b.status];
       if (!who) fail(409, `Can't change a ${r.status} request to ${b.status}`);
       if (who !== 'either' && who !== role) fail(403, `Only the ${who} can mark this ${b.status}`);
+      // checked before writing: the rules enforce this too, but a denied write reads as 404
+      if (b.status === 'approved' && r.start_date < today()) fail(409, 'These dates have passed – ask the borrower to pick new dates');
       const batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
       if (role === 'lender') {

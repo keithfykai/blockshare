@@ -59,8 +59,9 @@ const STATUS = {
   on_loan: ['On loan', 'teal'],
   paused: ['Paused', 'gray'],
 };
-export function StatusBadge({ status, overdue }) {
+export function StatusBadge({ status, overdue, expired }) {
   if (overdue) return <span className="badge badge-red">Overdue</span>;
+  if (expired) return <span className="badge badge-gray">Expired</span>;
   const [label, color] = STATUS[status] ?? [status, 'gray'];
   return <span className={`badge badge-${color}`}>{label}</span>;
 }

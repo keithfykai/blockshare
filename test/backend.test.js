@@ -9,6 +9,8 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, collection,
   getDocs, query, where, serverTimestamp, writeBatch, setLogLevel,
 } from 'firebase/firestore';
+import { getApps } from 'firebase-admin/app';
+import { getFirestore as adminFirestore } from 'firebase-admin/firestore';
 import { createBackend } from '../client/src/backend.js';
 import { seed, clearEmulators, SEED_PASSWORD, PROJECT_ID } from '../scripts/seed.js';
 import { sgToday, addDays, MAX_BLOCK_MEMBERS } from '../client/src/shared.js';
@@ -302,6 +304,24 @@ describe('borrow requests / loans CRUD', () => {
     assert.equal((await a.call('PATCH', '/api/requests/airfryer', { status: 'returned' })).status, 'returned');
     await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'pending' }), 409);
     assert.equal((await priya.call('GET', '/api/items/airfryer')).bookings.length, 0);
+  });
+
+  test('a pending request whose dates have passed cannot be approved (app and rules)', async () => {
+    // a request that sat unanswered past its start date (written with the Admin SDK, bypassing rules)
+    await adminFirestore(getApps()[0]).doc('requests/airfryer').update({ start_date: addDays(TODAY, -1), end_date: addDays(TODAY, 1) });
+    const a = await as('aisha');
+    const mk = await as('marcus');
+    const r = await a.call('GET', '/api/requests/airfryer');
+    assert.equal(r.expired, true);
+    assert.equal((await mk.call('GET', '/api/requests/boardgame')).expired, false);
+    await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'approved' }), 409, /dates have passed/);
+    await denied(updateDoc(doc(a.db, 'requests/airfryer'), { status: 'approved', updated_at: serverTimestamp() }));
+    assert.equal((await mk.call('GET', '/api/requests/airfryer')).status, 'pending');
+    // the lender can still decline it, or the borrower picks new dates and it can be approved
+    await mk.call('PATCH', '/api/requests/airfryer', { start_date: TODAY, end_date: addDays(TODAY, 1) });
+    const ok = await a.call('PATCH', '/api/requests/airfryer', { status: 'approved' });
+    assert.equal(ok.status, 'approved');
+    assert.equal(ok.expired, false);
   });
 
   test('borrower can edit dates while pending, and cancel', async () => {
