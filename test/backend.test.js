@@ -11,6 +11,9 @@ import {
 } from 'firebase/firestore';
 import { createBackend } from '../client/src/backend.js';
 import { seed, clearEmulators, SEED_PASSWORD, PROJECT_ID } from '../scripts/seed.js';
+import { getApps as adminApps } from 'firebase-admin/app';
+import { getAuth as adminAuth } from 'firebase-admin/auth';
+import { getFirestore as adminDb } from 'firebase-admin/firestore';
 import { sgToday, addDays, MAX_BLOCK_MEMBERS } from '../client/src/shared.js';
 
 setLogLevel('silent'); // expected PERMISSION_DENIED errors would otherwise flood the output
@@ -399,4 +402,142 @@ describe('ratings CRUD', () => {
 test('sgToday uses Singapore time (UTC+8), not UTC', () => {
   assert.equal(sgToday(new Date('2026-06-14T17:00:00Z')), '2026-06-15');
   assert.equal(sgToday(new Date('2026-06-14T15:59:00Z')), '2026-06-14');
+});
+
+describe('edge cases and error paths', () => {
+  test('routing, meta and block lookup', async () => {
+    const b = anon();
+    await rejects(b.request('GET', '/api/nope'), 404);
+    await rejects(b.request('PUT', '/api/meta'), 404);
+    const meta = await b.request('GET', '/api/meta');
+    assert.equal(meta.today, TODAY);
+    assert.equal(meta.max_block_members, MAX_BLOCK_MEMBERS);
+    assert.equal((await b.request('GET', '/api/blocks/12ab')).exists, false);
+    assert.equal((await b.request('GET', '/api/blocks/999999')).exists, false);
+    const blk = await b.request('GET', '/api/blocks/560123');
+    assert.deepEqual([blk.exists, blk.member_count, blk.full], [true, 5, false]);
+  });
+
+  test('signup: validation, custom block name, and login normalises the email', async () => {
+    const b = anon();
+    const base = { name: 'Neo', email: 'neo@blockshare.test', password: 'password123', postal_code: '520001' };
+    await rejects(b.request('POST', '/api/auth/signup', { ...base, email: 'not-an-email' }), 400, /valid email/);
+    await rejects(b.request('POST', '/api/auth/signup', { ...base, postal_code: '52A001' }), 400, /6 digits/);
+    await rejects(b.request('POST', '/api/auth/signup', { ...base, name: '  ' }), 400, /Name is required/);
+    await rejects(b.request('POST', '/api/auth/signup', { ...base, name: 'x'.repeat(61) }), 400, /at most 60/);
+    const me = await b.request('POST', '/api/auth/signup', { ...base, block_name: 'Blk 1 Tampines' });
+    assert.equal(me.block.name, 'Blk 1 Tampines');
+    await b.request('POST', '/api/auth/logout');
+    assert.equal((await b.request('POST', '/api/auth/login', { email: '  NEO@BlockShare.test ', password: 'password123' })).name, 'Neo');
+  });
+
+  test('signup removes the new login if the profile write fails', async () => {
+    // A corrupt block doc makes the signup transaction fail after the Auth account exists.
+    await adminDb(adminApps()[0]).doc('blocks/777777').set({ postal_code: '777777', name: 'Broken', memberCount: 'x' });
+    const b = anon();
+    await assert.rejects(b.request('POST', '/api/auth/signup', { name: 'Zed', email: 'zed@blockshare.test', password: 'password123', postal_code: '777777' }));
+    await rejects(anon().request('POST', '/api/auth/login', { email: 'zed@blockshare.test', password: 'password123' }), 401);
+  });
+
+  test('login without a profile is refused and signed out', async () => {
+    await adminAuth(adminApps()[0]).createUser({ uid: 'ghost', email: 'ghost@blockshare.test', password: 'password123' });
+    const b = anon();
+    await rejects(b.request('POST', '/api/auth/login', { email: 'ghost@blockshare.test', password: 'password123' }), 401, /log in/);
+    assert.equal(b.auth.currentUser, null);
+  });
+
+  test('profile: partial updates and password checks', async () => {
+    const a = await as('aisha');
+    const me = await a.call('PATCH', '/api/me', { bio: 'Now lending a sewing machine too.' });
+    assert.equal(me.bio, 'Now lending a sewing machine too.');
+    assert.equal(me.name, 'Aisha Rahman');
+    await rejects(a.call('PATCH', '/api/me', { new_password: 'short' }), 400, /at least 8/);
+    await rejects(a.call('PATCH', '/api/me', { new_password: 'longenough1' }), 400, /Current password is wrong/);
+    await rejects(a.call('DELETE', '/api/me', {}), 400, /current password/);
+  });
+
+  test('items: FormData body, photo data validation, remove photo, filters', async () => {
+    const a = await as('aisha');
+    const fd = new FormData();
+    for (const [k, v] of Object.entries({ title: 'Sewing machine', category: 'others', condition: 'fair', max_days: '5', available: 'false', photo_data: PNG })) fd.append(k, v);
+    const it = await a.call('POST', '/api/items', fd);
+    assert.equal(it.status, 'paused');
+    assert.equal(it.max_days, 5);
+    assert.equal(it.photo_url, PNG);
+    await rejects(a.call('POST', '/api/items', { title: 'X', category: 'others', photo_data: 'data:image/gif;base64,AAAA' }), 400, /JPG, PNG or WebP/);
+    await rejects(a.call('POST', '/api/items', { title: 'X', category: 'others', photo_data: `data:image/png;base64,${'A'.repeat(800000)}` }), 413);
+    await rejects(a.call('POST', '/api/items', { title: 'X', category: 'others', condition: 'broken' }), 400, /condition/);
+
+    const noPhoto = await a.call('PATCH', `/api/items/${it.id}`, { remove_photo: '1' });
+    assert.equal(noPhoto.photo_url, null);
+    await rejects(a.call('PATCH', `/api/items/${it.id}`, { title: '' }), 400, /Title is required/);
+
+    // drill and tent are on loan, the new item is paused: none show up as available
+    const avail = (await a.call('GET', '/api/items?available=1')).map((i) => i.id);
+    assert.ok(!avail.includes('drill') && !avail.includes('tent') && !avail.includes(it.id));
+    assert.ok(avail.includes('ladder'));
+    const mine = await a.call('GET', '/api/items?owner=me');
+    assert.ok(mine.every((i) => i.owner_id === 'aisha'));
+    assert.equal((await a.call('GET', '/api/items/drill')).on_loan_until, addDays(TODAY, -1));
+    // a borrower sees their own open request on the item page
+    const mk = await as('marcus');
+    assert.deepEqual((await mk.call('GET', '/api/items/airfryer')).my_request, { id: 'airfryer', status: 'pending' });
+    // paused items can't be requested
+    await rejects(mk.call('POST', '/api/requests', { item_id: it.id, start_date: TODAY, end_date: TODAY }), 409, /not available/);
+  });
+
+  test('items: photo uploads are compressed in the browser', async (t) => {
+    const a = await as('aisha');
+    let urls = [];
+    const canvas = { getContext: () => ({ drawImage() {} }), toDataURL: (_type, q) => urls.shift() ?? `data:image/jpeg;base64,${q}` };
+    globalThis.createImageBitmap = async () => ({ width: 1600, height: 1200 });
+    globalThis.document = { createElement: () => canvas };
+    t.after(() => { delete globalThis.createImageBitmap; delete globalThis.document; });
+    const file = (type, size) => new File([new Uint8Array(size)], 'photo', { type });
+    const body = (photo) => ({ title: 'Iron', category: 'others', photo });
+
+    await rejects(a.call('POST', '/api/items', body(file('image/gif', 10))), 400, /JPG, PNG or WebP/);
+    await rejects(a.call('POST', '/api/items', body(file('image/png', 5 * 1024 * 1024 + 1))), 413, /5 MB/);
+
+    const big = `data:image/jpeg;base64,${'A'.repeat(700000)}`;
+    urls = [big, 'data:image/jpeg;base64,QUJD'];
+    const it = await a.call('POST', '/api/items', body(file('image/png', 10)));
+    assert.equal(it.photo_url, 'data:image/jpeg;base64,QUJD'); // falls back to a lower quality
+    assert.deepEqual([canvas.width, canvas.height], [800, 600]);
+
+    urls = [big, big, big, big];
+    await rejects(a.call('POST', '/api/items', body(file('image/png', 10))), 413, /too detailed/);
+  });
+
+  test('requests: filters, partial edits and date validation', async () => {
+    const a = await as('aisha');
+    const incoming = await a.call('GET', '/api/requests?role=incoming');
+    assert.ok(incoming.length && incoming.every((r) => r.lender_id === 'aisha'));
+    const outgoing = await a.call('GET', '/api/requests?role=outgoing');
+    assert.ok(outgoing.length && outgoing.every((r) => r.borrower_id === 'aisha'));
+    assert.deepEqual((await a.call('GET', '/api/requests?status=pending')).map((r) => r.id), ['airfryer']);
+
+    const mk = await as('marcus');
+    const r = await mk.call('PATCH', '/api/requests/airfryer', { note: 'Changed my mind on the recipe' });
+    assert.equal(r.note, 'Changed my mind on the recipe');
+    assert.equal(r.start_date, addDays(TODAY, 2));
+    assert.equal((await mk.call('PATCH', '/api/requests/airfryer', { end_date: addDays(TODAY, 3) })).end_date, addDays(TODAY, 3));
+    await rejects(mk.call('PATCH', '/api/requests/airfryer', { end_date: addDays(TODAY, 1) }), 400, /on or after/);
+    await rejects(mk.call('PATCH', '/api/requests/airfryer', { start_date: 'tomorrow' }), 400, /YYYY-MM-DD/);
+    await rejects(mk.call('GET', '/api/requests/does-not-exist'), 404);
+  });
+
+  test('messages and ratings: bad ids and other people\'s entries', async () => {
+    const a = await as('aisha');
+    const ben = await as('ben');
+    await rejects(a.call('PATCH', '/api/messages/nope', { body: 'x' }), 404);
+    await rejects(a.call('PATCH', '/api/messages/overdue~missing', { body: 'x' }), 404);
+    await rejects(a.call('DELETE', '/api/messages/overdue~m0'), 403); // Ben's message
+    await rejects(ben.call('POST', '/api/requests/overdue/messages', { body: '   ' }), 400, /required/);
+
+    await rejects(a.call('DELETE', '/api/ratings/nope'), 404);
+    await rejects(a.call('PATCH', '/api/ratings/ladder_meiling', { stars: 1 }), 403);
+    const edited = await a.call('PATCH', '/api/ratings/ladder_aisha', { comment: 'Returned early, too!' });
+    assert.deepEqual([edited.stars, edited.comment], [5, 'Returned early, too!']);
+  });
 });

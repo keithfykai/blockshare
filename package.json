@@ -12,6 +12,7 @@
     "build": "vite build",
     "seed": "FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 node scripts/seed.js",
     "test": "firebase emulators:exec --config firebase.test.json --only auth,firestore --project demo-blockshare \"node --test --test-concurrency=1 test/backend.test.js\"",
+    "test:coverage": "firebase emulators:exec --config firebase.test.json --only auth,firestore --project demo-blockshare \"node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include='client/**' test/backend.test.js\"",
     "deploy:rules": "firebase deploy --only firestore:rules --project blockshare-f77e0"
   },
   "devDependencies": {
