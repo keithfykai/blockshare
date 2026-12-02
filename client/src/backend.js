@@ -407,6 +407,10 @@ export function createBackend(app, { today = sgToday } = {}) {
     // Listings are soft-deleted so neighbours' loan history and ratings stay intact.
     const items = await getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false)));
     const batch = writeBatch(db);
+    // Close pending requests so neighbours aren't left waiting on (or approving a loan to) a former resident.
+    for (const d of reqs.filter((x) => x.data().status === 'pending')) {
+      batch.update(d.ref, { status: d.data().lender_id === me.id ? 'declined' : 'cancelled', updated_at: serverTimestamp() });
+    }
     for (const it of items.docs.filter((d) => d.data().owner_id === me.id)) {
       batch.update(it.ref, { deleted: true, available: false, photo_id: null, updated_at: serverTimestamp() });
       if (it.data().photo_id) batch.delete(ref('photos', it.data().photo_id));

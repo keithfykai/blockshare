@@ -168,6 +168,19 @@ describe('auth & profile (users CRUD)', () => {
     assert.equal((await a.call('GET', '/api/users/aisha')).rating_count, 2);
     assert.ok(!(await a.call('GET', '/api/items')).some((i) => i.owner_id === 'meiling'));
   });
+
+  test('delete account closes pending requests on both sides', async () => {
+    // Marcus has a pending request to borrow Aisha's air fryer, and Priya has one for his board games.
+    const mk = await as('marcus');
+    await mk.call('DELETE', '/api/me', { password: SEED_PASSWORD });
+    const a = await as('aisha');
+    const p = await as('priya');
+    assert.equal((await a.call('GET', '/api/requests/airfryer')).status, 'cancelled');
+    assert.equal((await p.call('GET', '/api/requests/boardgame')).status, 'declined');
+    await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'approved' }), 409);
+    // the returned karaoke loan stays as history
+    assert.equal((await a.call('GET', '/api/requests/karaoke')).status, 'returned');
+  });
 });
 
 describe('items CRUD', () => {
