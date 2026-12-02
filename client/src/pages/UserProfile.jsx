@@ -1,25 +1,26 @@
-import { useEffect, useState } from 'react';
-import { api } from '../api.js';
 import { useApp } from '../appContext.js';
 import { fmtTime } from '../format.js';
-import { Avatar, Empty, ErrorNote, ItemCard, Loading, Section, Stars } from '../ui.jsx';
+import { Avatar, Empty, ItemCard, Loader, Section, Stars } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 export default function UserProfile({ id }) {
   const { me } = useApp();
-  const [u, setU] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => { api.get(`/api/users/${id}`).then(setU).catch((e) => setError(e.message)); }, [id]);
-  if (!u) return error ? <><a href="#/neighbours" className="back">← Neighbours</a><ErrorNote error={error} /></> : <Loading />;
-
+  const load = useLoad(`/api/users/${id}`);
   return (
     <>
       <a href="#/neighbours" className="back">← Neighbours</a>
-      <ProfileHeader u={u} you={u.id === me.id} />
-      <Section title="Listings" count={u.items.length}>
-        {u.items.length ? <div className="grid">{u.items.map((i) => <ItemCard key={i.id} item={i} showOwner={false} />)}</div>
-          : <Empty icon="📦" title="Nothing listed yet" />}
-      </Section>
-      <Ratings ratings={u.ratings} />
+      <Loader load={load}>
+        {(u) => (
+          <>
+            <ProfileHeader u={u} you={u.id === me.id} />
+            <Section title="Listings" count={u.items.length}>
+              {u.items.length ? <div className="grid">{u.items.map((i) => <ItemCard key={i.id} item={i} showOwner={false} />)}</div>
+                : <Empty icon="📦" title="Nothing listed yet" />}
+            </Section>
+            <Ratings ratings={u.ratings} />
+          </>
+        )}
+      </Loader>
     </>
   );
 }

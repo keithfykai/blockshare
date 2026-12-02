@@ -106,7 +106,27 @@ export function Loading() {
   return <div className="loading"><span className="spinner" /> Loading…</div>;
 }
 
-export function ErrorNote({ error }) {
+export function ErrorNote({ error, onRetry }) {
   if (!error) return null;
-  return <div className="alert alert-error">{error}</div>;
+  return (
+    <div className="alert alert-error">
+      {error}
+      {onRetry && <> <button type="button" className="btn btn-sm btn-ghost" onClick={onRetry}>Retry</button></>}
+    </div>
+  );
+}
+
+// Renders the state of a useLoad() result: a spinner until the first data arrives,
+// the error with a Retry button if loading failed, otherwise the children. `children`
+// may be a function of the data. If a reload fails after data was shown, the error
+// is shown above the (previous) data.
+export function Loader({ load, children }) {
+  const { data, error, reload } = load;
+  if (data == null) return error ? <ErrorNote error={error} onRetry={reload} /> : <Loading />;
+  return (
+    <>
+      <ErrorNote error={error} onRetry={reload} />
+      {typeof children === 'function' ? children(data) : children}
+    </>
+  );
 }

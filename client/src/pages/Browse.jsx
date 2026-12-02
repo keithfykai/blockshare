@@ -1,28 +1,26 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api.js';
 import { useApp } from '../appContext.js';
-import { Empty, ErrorNote, ItemCard, Loading, Section } from '../ui.jsx';
+import { Empty, ItemCard, Loader, Section } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
+
+function itemsUrl(search, category) {
+  const p = new URLSearchParams();
+  if (search.trim()) p.set('q', search.trim());
+  if (category) p.set('category', category);
+  return `/api/items?${p}`;
+}
 
 export default function Browse() {
   const { me, meta } = useApp();
-  const [items, setItems] = useState(null);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
-  const [error, setError] = useState('');
-
+  // Debounce typing; useLoad drops responses that arrive after a newer search started.
+  const [url, setUrl] = useState(() => itemsUrl('', ''));
   useEffect(() => {
-    const p = new URLSearchParams();
-    if (search.trim()) p.set('q', search.trim());
-    if (category) p.set('category', category);
-    const t = setTimeout(() => {
-      api.get(`/api/items?${p}`).then(setItems).catch((e) => setError(e.message));
-    }, search ? 250 : 0);
+    const t = setTimeout(() => setUrl(itemsUrl(search, category)), search ? 250 : 0);
     return () => clearTimeout(t);
   }, [search, category]);
-
-  const others = (items ?? []).filter((i) => i.owner_id !== me.id);
-  const available = others.filter((i) => i.status === 'available');
-  const busy = others.filter((i) => i.status !== 'available');
+  const load = useLoad(url);
 
   return (
     <>
@@ -46,23 +44,33 @@ export default function Browse() {
           ))}
         </div>
       </div>
-      <ErrorNote error={error} />
-      {!items ? <Loading /> : others.length === 0 ? (
-        <Empty icon="🔍" title={search || category ? 'Nothing matches that yet' : 'No listings in your block yet'}>
-          {search || category ? 'Try another search or category.' : <>Be the first: <a href="#/item/new">lend something</a>.</>}
-        </Empty>
-      ) : (
-        <>
-          <Section title="Available to borrow" count={available.length}>
-            {available.length ? <div className="grid">{available.map((i) => <ItemCard key={i.id} item={i} />)}</div>
-              : <p className="muted">Everything is out on loan right now.</p>}
-          </Section>
-          {busy.length > 0 && (
-            <Section title="On loan or paused" count={busy.length} defaultOpen={false}>
-              <div className="grid">{busy.map((i) => <ItemCard key={i.id} item={i} />)}</div>
-            </Section>
-          )}
-        </>
+      <Loader load={load}>
+        {(items) => <Results items={items.filter((i) => i.owner_id !== me.id)} filtered={Boolean(search || category)} />}
+      </Loader>
+    </>
+  );
+}
+
+function Results({ items, filtered }) {
+  const available = items.filter((i) => i.status === 'available');
+  const busy = items.filter((i) => i.status !== 'available');
+  if (items.length === 0) {
+    return (
+      <Empty icon="🔍" title={filtered ? 'Nothing matches that yet' : 'No listings in your block yet'}>
+        {filtered ? 'Try another search or category.' : <>Be the first: <a href="#/item/new">lend something</a>.</>}
+      </Empty>
+    );
+  }
+  return (
+    <>
+      <Section title="Available to borrow" count={available.length}>
+        {available.length ? <div className="grid">{available.map((i) => <ItemCard key={i.id} item={i} />)}</div>
+          : <p className="muted">Everything is out on loan right now.</p>}
+      </Section>
+      {busy.length > 0 && (
+        <Section title="On loan or paused" count={busy.length} defaultOpen={false}>
+          <div className="grid">{busy.map((i) => <ItemCard key={i.id} item={i} />)}</div>
+        </Section>
       )}
     </>
   );
