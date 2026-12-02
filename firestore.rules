@@ -142,7 +142,9 @@ service cloud.firestore {
       return resource.data.lender_id == uid() && onlyChanged(['status', 'updated_at']) && (
         (from == 'pending' && to == 'declined')
         || (from == 'pending' && to == 'approved' && notPast(resource.data.start_date))
-        || (from == 'approved' && to in ['borrowed', 'cancelled'])
+        || (from == 'approved' && to == 'cancelled')
+        // handed over only once the start date has arrived (Singapore time)
+        || (from == 'approved' && to == 'borrowed' && toTs(resource.data.start_date) <= request.time + duration.value(8, 'h'))
         || (from == 'borrowed' && to == 'returned'));
     }
     function borrowerCancel() {

@@ -121,8 +121,21 @@ export function createBackend(app, { today = sgToday } = {}) {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   }
 
+  /**
+   * Ratings received by a user, newest first, keeping only each rater's most recent one.
+   * Profiles count one rating per rater -> ratee pair, so repeat (or staged) loans between
+   * the same two people can't pile up stars.
+   */
+  function ratingsFor(userId, ratings) {
+    const seen = new Set();
+    return ratings
+      .filter((r) => r.ratee_id === userId)
+      .sort((a, b) => (b.created_at?.toMillis?.() ?? 0) - (a.created_at?.toMillis?.() ?? 0))
+      .filter((r) => !seen.has(r.rater_id) && seen.add(r.rater_id));
+  }
+
   function publicUser(u, ratings) {
-    const mine = ratings.filter((r) => r.ratee_id === u.id);
+    const mine = ratingsFor(u.id, ratings);
     const avg = mine.length ? Math.round((mine.reduce((s, r) => s + r.stars, 0) / mine.length) * 10) / 10 : null;
     return {
       id: u.id, block_id: u.block_id, name: u.name, unit: u.unit, bio: u.bio,
@@ -440,9 +453,7 @@ export function createBackend(app, { today = sgToday } = {}) {
     const [users, ratings] = await Promise.all([blockUsers(me.block_id), blockRatings(me.block_id)]);
     const u = users.get(id);
     if (!u) fail(404, 'Neighbour not found');
-    const received = ratings
-      .filter((r) => r.ratee_id === id)
-      .sort((a, b) => (b.created_at?.toMillis?.() ?? 0) - (a.created_at?.toMillis?.() ?? 0))
+    const received = ratingsFor(id, ratings)
       .map((r) => ({
         id: r.id, stars: r.stars, comment: r.comment, created_at: ts(r.created_at), rater_id: r.rater_id,
         rater_name: nameOf(users, r.rater_id), item_title: r.item_title, ratee_role: r.ratee_role,
@@ -608,6 +619,7 @@ export function createBackend(app, { today = sgToday } = {}) {
       if (who !== 'either' && who !== role) fail(403, `Only the ${who} can mark this ${b.status}`);
       // checked before writing: the rules enforce this too, but a denied write reads as 404
       if (b.status === 'approved' && r.start_date < today()) fail(409, 'These dates have passed – ask the borrower to pick new dates');
+      if (b.status === 'borrowed' && r.start_date > today()) fail(409, `This loan starts on ${r.start_date}. You can mark it handed over from then.`);
       const batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
       if (role === 'lender') {

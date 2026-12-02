@@ -52,7 +52,10 @@ export default function LoanDetail({ id }) {
     if (!r.expired) actions.push(<button key="a" className="btn btn-primary" disabled={busy} onClick={() => setStatus('approved')}>✅ Approve</button>);
     actions.push(<button key="d" className="btn btn-danger-ghost" disabled={busy} onClick={() => setStatus('declined', 'Decline this request?')}>Decline</button>);
   }
-  if (lender && r.status === 'approved') actions.push(<button key="b" className="btn btn-primary" disabled={busy} onClick={() => setStatus('borrowed')}>🤝 Mark as handed over</button>);
+  if (lender && r.status === 'approved') {
+    const early = r.start_date > meta.today; // can't hand over before the loan starts
+    actions.push(<button key="b" className="btn btn-primary" disabled={busy || early} title={early ? 'You can mark it handed over once the loan starts' : undefined} onClick={() => setStatus('borrowed')}>🤝 Mark as handed over</button>);
+  }
   if (lender && r.status === 'borrowed') actions.push(<button key="r" className="btn btn-primary" disabled={busy} onClick={() => setStatus('returned', 'Confirm you have the item back?')}>📦 Mark as returned</button>);
   if ((!lender && r.status === 'pending') || r.status === 'approved') {
     actions.push(<button key="c" className="btn btn-danger-ghost" disabled={busy} onClick={() => setStatus('cancelled', 'Cancel this loan?')}>Cancel {r.status === 'pending' ? 'request' : 'loan'}</button>);

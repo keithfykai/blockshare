@@ -295,6 +295,8 @@ describe('borrow requests / loans CRUD', () => {
     await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'returned' }), 409);
     await denied(updateDoc(doc(mk.db, 'requests/airfryer'), { status: 'approved', updated_at: serverTimestamp() }));
     await denied(updateDoc(doc(a.db, 'requests/airfryer'), { status: 'returned', updated_at: serverTimestamp() }));
+    // the loan has to have started before it can be handed over, so start it today
+    await mk.call('PATCH', '/api/requests/airfryer', { start_date: TODAY, end_date: addDays(TODAY, 2) });
     assert.equal((await a.call('PATCH', '/api/requests/airfryer', { status: 'approved' })).status, 'approved');
     // approval reserves the dates on the item for everyone
     const priya = await as('priya');
@@ -322,6 +324,16 @@ describe('borrow requests / loans CRUD', () => {
     const ok = await a.call('PATCH', '/api/requests/airfryer', { status: 'approved' });
     assert.equal(ok.status, 'approved');
     assert.equal(ok.expired, false);
+  });
+
+  test('a loan cannot be marked handed over before its start date (app and rules)', async () => {
+    const pr = await as('priya'); // projector: approved, starts tomorrow
+    await rejects(pr.call('PATCH', '/api/requests/projector', { status: 'borrowed' }), 409, /starts on/);
+    await denied(updateDoc(doc(pr.db, 'requests/projector'), { status: 'borrowed', updated_at: serverTimestamp() }));
+    assert.equal((await pr.call('GET', '/api/requests/projector')).status, 'approved');
+    // once the start date is today, the handover goes through
+    await adminFirestore(getApps()[0]).doc('requests/projector').update({ start_date: TODAY });
+    await updateDoc(doc(pr.db, 'requests/projector'), { status: 'borrowed', updated_at: serverTimestamp() });
   });
 
   test('borrower can edit dates while pending, and cancel', async () => {
@@ -400,6 +412,21 @@ describe('ratings CRUD', () => {
     await rejects(mk.call('PATCH', `/api/ratings/${r.id}`, { stars: 1 }), 403);
     await a.call('DELETE', `/api/ratings/${r.id}`);
     assert.equal((await a.call('GET', '/api/users/marcus')).rating_count, 0);
+  });
+
+  test('profiles count only the latest rating per rater (repeat loans between two people)', async () => {
+    // Aisha starts with Mei Ling 5★ (ladder) and Marcus 4★ (karaoke).
+    const a = await as('aisha');
+    const mk = await as('marcus');
+    const r = await a.call('POST', '/api/requests', { item_id: 'tables', start_date: TODAY, end_date: TODAY });
+    for (const status of ['approved', 'borrowed', 'returned']) await mk.call('PATCH', `/api/requests/${r.id}`, { status });
+    await mk.call('POST', `/api/requests/${r.id}/rating`, { stars: 2, comment: 'Late this time' });
+    const prof = await a.call('GET', '/api/users/aisha');
+    assert.equal(prof.rating_count, 2); // Marcus's two ratings count once
+    assert.equal(prof.rating_avg, 3.5); // (5 + 2) / 2: his newer rating replaces the older one
+    assert.deepEqual(prof.ratings.map((x) => [x.rater_id, x.stars]).sort(), [['marcus', 2], ['meiling', 5]]);
+    assert.equal((await a.call('GET', '/api/users')).find((u) => u.id === 'aisha').rating_count, 2);
+    assert.equal((await a.call('GET', '/api/me')).rating_avg, 3.5);
   });
 
   test('cannot rate before return, twice, or with invalid stars (app and rules)', async () => {
