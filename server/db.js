@@ -85,7 +85,15 @@ export function openDb(dbPath = ':memory:') {
   db.exec('PRAGMA foreign_keys = ON;');
   if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+/** Additive migrations for databases created by earlier versions. */
+function migrate(db) {
+  const cols = db.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
+  // Items are soft-deleted so loan history and ratings survive a listing being removed.
+  if (!cols.includes('deleted_at')) db.exec('ALTER TABLE items ADD COLUMN deleted_at TEXT');
 }
 
 /** Run fn inside a transaction (node:sqlite has no .transaction() helper). */

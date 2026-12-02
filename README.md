@@ -4,7 +4,7 @@ Borrow and lend everyday things with the neighbours in your housing block, e.g. 
 
 - **Blocks by postal code.** Sign up with your block's 6-digit postal code. The first resident names the block, and everyone else with the same postal code joins it. **Each block holds at most 10 residents.**
 - **Block-private.** You only ever see items, people and loans from your own block.
-- **Listings.** Each listing has a title, description, category, condition, maximum loan length and one photo (JPG/PNG/WebP, up to 5 MB). You can pause a listing or delete it.
+- **Listings.** Each listing has a title, description, category, condition, maximum loan length and one photo (JPG/PNG/WebP, up to 5 MB). You can pause a listing or delete it. Deleting is a *soft delete*: the listing and its photo disappear and pending requests are cancelled, but past loans, messages and ratings are kept, so a bad rating can't be erased by removing the item.
 - **Loan flow:** `pending → approved → borrowed (handed over) → returned`. The lender can decline, either side can cancel, and the borrower can change dates while the request is pending.
   - Due dates are enforced. A loan shows as **overdue** once its return date has passed, measured in Singapore time.
   - Overlapping bookings are rejected.
@@ -80,7 +80,7 @@ Error codes:
 | Resource | Create | Read | Update | Delete |
 |---|---|---|---|---|
 | Users / profile | `POST /api/auth/signup` | `GET /api/me`, `GET /api/users`, `GET /api/users/:id` | `PATCH /api/me` (incl. password) | `DELETE /api/me` (blocked while loans are active) |
-| Items | `POST /api/items` (multipart, `photo`) | `GET /api/items?q=&category=&owner=me&available=1`, `GET /api/items/:id` | `PATCH /api/items/:id` (owner) | `DELETE /api/items/:id` (owner, no active loan) |
+| Items | `POST /api/items` (multipart, `photo`) | `GET /api/items?q=&category=&owner=me&available=1`, `GET /api/items/:id` | `PATCH /api/items/:id` (owner) | `DELETE /api/items/:id` (owner, no active loan; soft delete) |
 | Requests / loans | `POST /api/requests` | `GET /api/requests?role=incoming\|outgoing`, `GET /api/requests/:id` | `PATCH /api/requests/:id` (`status`, or dates while pending) | `DELETE /api/requests/:id` (pending, declined or cancelled only) |
 | Messages | `POST /api/requests/:id/messages` | `GET /api/requests/:id/messages` | `PATCH /api/messages/:id` (sender) | `DELETE /api/messages/:id` (sender) |
 | Ratings | `POST /api/requests/:id/rating` (after return) | shown in `GET /api/users/:id` and on the request | `PATCH /api/ratings/:id` | `DELETE /api/ratings/:id` |

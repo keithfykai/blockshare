@@ -172,7 +172,7 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
     const rows = q(`SELECT u.id FROM users u WHERE u.block_id = ? ORDER BY u.name`).all(req.user.block_id);
     res.json(rows.map((r) => ({
       ...publicUser(r.id),
-      item_count: q('SELECT COUNT(*) AS n FROM items WHERE owner_id = ?').get(r.id).n,
+      item_count: q('SELECT COUNT(*) AS n FROM items WHERE owner_id = ? AND deleted_at IS NULL').get(r.id).n,
     })));
   });
 
@@ -201,7 +201,7 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
   }
 
   function listItems(user, { search, category, owner, available } = {}) {
-    const where = ['i.block_id = ?'];
+    const where = ['i.block_id = ?', 'i.deleted_at IS NULL'];
     const args = [user.block_id];
     if (search) { where.push('(i.title LIKE ? OR i.description LIKE ?)'); args.push(`%${search}%`, `%${search}%`); }
     if (category) { where.push('i.category = ?'); args.push(category); }
@@ -215,7 +215,7 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
   function findItem(user, id) {
     const row = q(`SELECT i.*, u.name AS owner_name, u.unit AS owner_unit FROM items i JOIN users u ON u.id = i.owner_id
                    WHERE i.id = ?`).get(Number(id));
-    if (!row || row.block_id !== user.block_id) throw new HttpError(404, 'Item not found');
+    if (!row || row.deleted_at || row.block_id !== user.block_id) throw new HttpError(404, 'Item not found');
     return row;
   }
 
@@ -287,13 +287,17 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
     if (item.owner_id !== req.user.id) throw new HttpError(403, 'Only the owner can delete this item');
     const active = q(`SELECT COUNT(*) AS n FROM requests WHERE item_id = ? AND status IN ('approved','borrowed')`).get(item.id).n;
     if (active) throw new HttpError(409, 'This item has an approved or ongoing loan. Finish or cancel it first.');
-    q('DELETE FROM items WHERE id = ?').run(item.id);
+    // Soft delete: the listing disappears, but past loans and their ratings stay intact.
+    tx(db, () => {
+      q(`UPDATE items SET deleted_at = datetime('now'), available = 0, photo = NULL, updated_at = datetime('now') WHERE id = ?`).run(item.id);
+      q(`UPDATE requests SET status = 'cancelled', updated_at = datetime('now') WHERE item_id = ? AND status = 'pending'`).run(item.id);
+    });
     removePhoto(item.photo);
     res.status(204).end();
   });
 
   // ---------- borrow requests / loans ----------
-  const REQ_SELECT = `SELECT r.*, i.title AS item_title, i.category AS item_category, i.photo AS item_photo,
+  const REQ_SELECT = `SELECT r.*, i.title AS item_title, i.category AS item_category, i.photo AS item_photo, i.deleted_at AS item_deleted_at,
       b.name AS borrower_name, b.unit AS borrower_unit, l.name AS lender_name, l.unit AS lender_unit,
       (SELECT COUNT(*) FROM messages m WHERE m.request_id = r.id) AS message_count,
       (SELECT body FROM messages m WHERE m.request_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message
@@ -307,6 +311,7 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
       ...r,
       item_photo_url: r.item_photo ? `/uploads/${r.item_photo}` : null,
       role: r.lender_id === userId ? 'lender' : 'borrower',
+      item_deleted: !!r.item_deleted_at,
       overdue: r.status === 'borrowed' && r.end_date < t,
       days_left: ['approved', 'borrowed'].includes(r.status) ? daysBetween(t, r.end_date) : null,
       my_rating: myRating,

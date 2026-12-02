@@ -66,9 +66,10 @@ export default function LoanDetail({ id }) {
     <>
       <a href={`#/loans?tab=${lender ? 'lending' : 'borrowing'}`} className="back">← All loans</a>
       <div className="card loan-head">
-        <a href={`#/item/${r.item_id}`}><ItemThumb item={r} className="thumb-md" /></a>
+        {r.item_deleted ? <ItemThumb item={r} className="thumb-md" /> : <a href={`#/item/${r.item_id}`}><ItemThumb item={r} className="thumb-md" /></a>}
         <div className="grow">
-          <div className="loan-top"><h1>{r.item_title}</h1> <StatusBadge status={r.status} overdue={r.overdue} /></div>
+          <div className="loan-top"><h1>{r.item_title}</h1> <StatusBadge status={r.status} overdue={r.overdue} />
+            {r.item_deleted && <span className="badge badge-gray" title="The owner has removed this listing. The loan history and ratings are kept.">Listing removed</span>}</div>
           <p className="muted">
             {lender ? 'Lending to' : 'Borrowing from'} <a href={`#/user/${other.id}`}>{other.name}</a> {other.unit}
           </p>

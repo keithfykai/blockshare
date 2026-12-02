@@ -80,7 +80,7 @@ function LoanRow({ r }) {
       <div className="list-row-main">
         <ItemThumb item={r} className="thumb-sm" />
         <div className="grow">
-          <div className="loan-top"><strong>{r.item_title}</strong> <StatusBadge status={r.status} overdue={r.overdue} /></div>
+          <div className="loan-top"><strong>{r.item_title}</strong> <StatusBadge status={r.status} overdue={r.overdue} />{r.item_deleted && <span className="small muted">listing removed</span>}</div>
           <div className="small muted">
             <Avatar name={other.name} size={18} /> {r.role === 'lender' ? 'to' : 'from'} {other.name} {other.unit} · {fmtRange(r.start_date, r.end_date)}
           </div>

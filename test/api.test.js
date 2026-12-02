@@ -202,9 +202,52 @@ describe('items CRUD', () => {
     await a.delete(`/api/items/${ids.items.drill}`).expect(409); // borrowed by ben
     await a.delete(`/api/items/${ids.items.mixer}`).expect(204);
     await a.get(`/api/items/${ids.items.mixer}`).expect(404);
-    // deleting an item with a pending request removes the request
+    await a.delete(`/api/items/${ids.items.mixer}`).expect(404); // already gone
+    const list = await a.get('/api/items?owner=me').expect(200);
+    assert.ok(!list.body.some((i) => i.id === ids.items.mixer));
+    // deleting an item cancels its pending requests (kept, not erased)
     await a.delete(`/api/items/${ids.items.airfryer}`).expect(204);
-    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM requests WHERE id = ?').get(ids.requests.airfryer).n, 0);
+    const mk = await as('marcus');
+    const r = await mk.get(`/api/requests/${ids.requests.airfryer}`).expect(200);
+    assert.equal(r.body.status, 'cancelled');
+    assert.equal(r.body.item_deleted, true);
+    await mk.post('/api/requests').send({ item_id: ids.items.airfryer, start_date: TODAY, end_date: TODAY }).expect(404);
+  });
+
+  test('deleting a listing keeps its loan history and ratings (soft delete)', async () => {
+    const a = await as('aisha');
+    // ladder: lent to Mei Ling, returned, both rated
+    const before = await a.get(`/api/users/${ids.users.aisha}`).expect(200);
+    assert.equal(before.body.rating_count, 2);
+    await a.delete(`/api/items/${ids.items.ladder}`).expect(204);
+    const after = await a.get(`/api/users/${ids.users.aisha}`).expect(200);
+    assert.equal(after.body.rating_count, 2);
+    assert.ok(after.body.ratings.some((r) => r.item_title === '6-step aluminium ladder'));
+    assert.ok(!after.body.items.some((i) => i.id === ids.items.ladder));
+    const loan = await a.get(`/api/requests/${ids.requests.ladder}`).expect(200);
+    assert.equal(loan.body.status, 'returned');
+    assert.equal(loan.body.item_deleted, true);
+    const msgs = await a.get(`/api/requests/${ids.requests.ladder}/messages`).expect(200);
+    assert.equal(msgs.body.length, 3);
+    // photo file is removed
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!fs.existsSync(path.join(uploadsDir, 'seed-ladder.jpg')));
+    // neighbour counts exclude removed listings
+    const users = await a.get('/api/users').expect(200);
+    assert.equal(users.body.find((u) => u.id === ids.users.aisha).item_count, 3);
+  });
+
+  test('older databases are migrated to have items.deleted_at', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const file = path.join(uploadsDir, 'old.db');
+    const old = new DatabaseSync(file);
+    old.exec(`CREATE TABLE items (id INTEGER PRIMARY KEY, owner_id INTEGER, block_id INTEGER, title TEXT, description TEXT,
+      category TEXT, condition TEXT, max_days INTEGER, available INTEGER, photo TEXT, created_at TEXT, updated_at TEXT)`);
+    old.close();
+    const migrated = openDb(file);
+    const cols = migrated.prepare('PRAGMA table_info(items)').all().map((c) => c.name);
+    migrated.close();
+    assert.ok(cols.includes('deleted_at'));
   });
 });
 
