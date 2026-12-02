@@ -227,7 +227,8 @@ function Chat({ r, me, msgs, setMsgs }) {
       <div className="chat-log">
         {msgs.length === 0 && <p className="muted center">No messages yet. Say hi 👋</p>}
         {msgs.map((m) => {
-          const day = fmtDate(m.created_at);
+          // created_at is a UTC timestamp; format it in the viewer's local time (SGT), not by its UTC date part
+          const day = new Date(`${m.created_at.replace(' ', 'T')}Z`).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' });
           const sep = day !== lastDay;
           lastDay = day;
           const mine = m.sender_id === me.id;
