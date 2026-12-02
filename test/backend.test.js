@@ -9,6 +9,7 @@ import {
   getFirestore, connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, deleteDoc, collection,
   getDocs, query, where, serverTimestamp, writeBatch, setLogLevel,
 } from 'firebase/firestore';
+import { getFirestore as adminDb } from 'firebase-admin/firestore';
 import { createBackend } from '../client/src/backend.js';
 import { seed, clearEmulators, SEED_PASSWORD, PROJECT_ID } from '../scripts/seed.js';
 import { sgToday, addDays, MAX_BLOCK_MEMBERS } from '../client/src/shared.js';
@@ -435,6 +436,53 @@ describe('ratings CRUD', () => {
 test('sgToday uses Singapore time (UTC+8), not UTC', () => {
   assert.equal(sgToday(new Date('2026-06-14T17:00:00Z')), '2026-06-15');
   assert.equal(sgToday(new Date('2026-06-14T15:59:00Z')), '2026-06-14');
+});
+
+// Issue #4: deleting a request or an account must not leave messages behind.
+describe('message cleanup on request / account deletion', () => {
+  const adminMsgs = async (rid) => (await adminDb().collection(`requests/${rid}/messages`).get()).docs;
+
+  test('deleting a request removes both parties\' messages, even a long thread', async () => {
+    const ml = await as('meiling'); // borrower of the declined "bike" request; Ben (lender) wrote too
+    const ben = await as('ben');
+    for (let i = 0; i < 25; i++) await (i % 2 ? ben : ml).call('POST', '/api/requests/bike/messages', { body: `msg ${i}` });
+    assert.ok((await adminMsgs('bike')).some((m) => m.data().sender_id === 'ben'));
+    await ml.call('DELETE', '/api/requests/bike');
+    assert.equal((await adminMsgs('bike')).length, 0);
+    assert.equal((await adminDb().doc('requests/bike').get()).exists, false);
+  });
+
+  test('rules: the other party\'s message can only go together with the request', async () => {
+    const ben = await as('ben');
+    const mlMsg = (await adminMsgs('bike')).find((m) => m.data().sender_id === 'meiling');
+    await denied(deleteDoc(doc(ben.db, `requests/bike/messages/${mlMsg.id}`))); // request still exists
+    // projector is approved, so the borrower can't delete it — nor wipe Priya's messages with it
+    const a = await as('aisha');
+    const prMsg = (await adminMsgs('projector')).find((m) => m.data().sender_id === 'priya');
+    const batch = writeBatch(a.db);
+    batch.delete(doc(a.db, `requests/projector/messages/${prMsg.id}`));
+    batch.delete(doc(a.db, 'requests/projector'));
+    await denied(batch.commit());
+    // a non-participant can't wipe a thread either
+    const mk = await as('marcus');
+    const b2 = writeBatch(mk.db);
+    b2.delete(doc(mk.db, `requests/bike/messages/${mlMsg.id}`));
+    b2.delete(doc(mk.db, 'requests/bike'));
+    await denied(b2.commit());
+    assert.equal((await adminMsgs('bike')).length, 2);
+  });
+
+  test('deleting an account removes the user\'s messages but keeps others\' messages and ratings', async () => {
+    const ratingsBefore = (await adminDb().collection('ratings').where('rater_id', '==', 'meiling').get()).size;
+    assert.ok(ratingsBefore > 0);
+    await (await as('meiling')).call('DELETE', '/api/me', { password: SEED_PASSWORD });
+    for (const rid of ['ladder', 'bike']) {
+      const msgs = await adminMsgs(rid);
+      assert.ok(!msgs.some((m) => m.data().sender_id === 'meiling'), `${rid} still has Mei Ling's messages`);
+      assert.ok(msgs.length > 0, `${rid} lost the other party's messages`);
+    }
+    assert.equal((await adminDb().collection('ratings').where('rater_id', '==', 'meiling').get()).size, ratingsBefore);
+  });
 });
 
 test('unknown routes reject with 404', async () => {

@@ -405,6 +405,20 @@ export function createBackend(app, { today = sgToday } = {}) {
     return meView({ ...me, ...patch });
   });
 
+  /** Account deletion: remove every message I sent, one batch per request (keeps each batch's
+   *  rules evaluation to a single request doc). Ratings are kept as neighbours' reputation. */
+  async function deleteMyMessages(me, reqDocs) {
+    for (const r of reqDocs) {
+      const msgs = await getDocs(collection(db, 'requests', r.id, 'messages'));
+      const mine = msgs.docs.filter((m) => m.data().sender_id === me.id);
+      for (let i = 0; i < mine.length; i += 500) { // a batch holds at most 500 writes
+        const batch = writeBatch(db);
+        mine.slice(i, i + 500).forEach((m) => batch.delete(m.ref));
+        await batch.commit();
+      }
+    }
+  }
+
   on('DELETE', '/api/me', async (_, b) => {
     const me = await current();
     try {
@@ -412,6 +426,7 @@ export function createBackend(app, { today = sgToday } = {}) {
     } catch { fail(400, 'Enter your current password to delete your account'); }
     const reqs = await myRequests(me);
     if (reqs.some((d) => ACTIVE.includes(d.data().status))) fail(409, 'Finish or cancel your active loans before deleting your account');
+    await deleteMyMessages(me, reqs);
     // Listings are soft-deleted so neighbours' loan history and ratings stay intact.
     const items = await getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false)));
     const batch = writeBatch(db);
@@ -637,9 +652,12 @@ export function createBackend(app, { today = sgToday } = {}) {
     if (!deletable.includes(r.status)) {
       fail(409, r.status === 'returned' ? 'Completed loans are kept as history' : `You can't delete a ${r.status} request`);
     }
+    // Delete the whole thread (both parties' messages) with the request, in one batch: the rules
+    // only allow deleting the other person's messages while the request goes in the same write.
+    // A batch holds at most 500 writes, which a single loan's thread won't reach.
     const msgs = await getDocs(collection(db, 'requests', id, 'messages'));
     const batch = writeBatch(db);
-    msgs.docs.filter((m) => m.data().sender_id === me.id).forEach((m) => batch.delete(m.ref));
+    msgs.docs.forEach((m) => batch.delete(m.ref));
     batch.delete(ref('requests', id));
     await batch.commit();
     return { status: 204 };
