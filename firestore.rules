@@ -11,7 +11,6 @@ service cloud.firestore {
     // ---------- helpers ----------
     function signedIn() { return request.auth != null; }
     function uid() { return request.auth.uid; }
-    function doc(path) { return /databases/$(database)/documents/$(path); }
     function userPath(id) { return /databases/$(database)/documents/users/$(id); }
     function blockPath(id) { return /databases/$(database)/documents/blocks/$(id); }
     function itemPath(id) { return /databases/$(database)/documents/items/$(id); }
