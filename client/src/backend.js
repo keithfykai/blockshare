@@ -6,7 +6,7 @@
 // (firestore.rules) are the real enforcement; the checks here give friendly errors.
 import {
   getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, deleteUser,
-  EmailAuthProvider, reauthenticateWithCredential, updatePassword,
+  EmailAuthProvider, reauthenticateWithCredential, updatePassword, sendEmailVerification,
 } from 'firebase/auth';
 import {
   getFirestore, doc, getDoc, getDocs, collection, query, where, writeBatch, runTransaction,
@@ -25,6 +25,15 @@ export class ApiError extends Error {
 const fail = (status, message) => { throw new ApiError(status, message); };
 
 const OPEN = ['pending', 'approved', 'borrowed'];
+const INVITE_DAYS = 7; // keep in sync with inviteLife() in firestore.rules
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I
+const INVITE_RE = /^[A-HJ-NP-Z2-9]{10}$/;
+
+/** A 10-character invite code (~50 bits), e.g. "K7QM2XWD9P". */
+function newInviteCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return Array.from(bytes, (b) => INVITE_ALPHABET[b % 32]).join('');
+}
 const ACTIVE = ['approved', 'borrowed'];
 const TRANSITIONS = {
   pending: { approved: 'lender', declined: 'lender', cancelled: 'borrower' },
@@ -53,6 +62,7 @@ function translate(err, notFound = 'Not found') {
   if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email'].includes(code)) {
     return new ApiError(401, 'Wrong email or password');
   }
+  if (code === 'auth/user-disabled') return new ApiError(403, 'This account has been closed');
   if (code === 'auth/email-already-in-use') return new ApiError(409, 'That email is already registered');
   if (code === 'auth/weak-password') return new ApiError(400, 'Password must be at least 8 characters');
   if (code === 'auth/too-many-requests') return new ApiError(429, 'Too many attempts. Please wait a minute and try again.');
@@ -102,18 +112,44 @@ export function createBackend(app, { today = sgToday } = {}) {
   const ref = (...path) => doc(db, ...path);
   const get = async (r) => { try { return await getDoc(r); } catch (e) { if (e.code === 'permission-denied') return null; throw e; } };
 
-  async function current() {
+  /** Where the signed-in user is in onboarding: logged in -> email verified -> joined a block. */
+  async function session() {
     await auth.authStateReady();
     const u = auth.currentUser;
     if (!u) fail(401, 'Please log in');
+    if (!u.emailVerified) return { user: u, profile: null };
+    // A page-load reload can flip emailVerified before the cached ID token says so; the rules
+    // read the token, so refresh it when the two disagree.
+    if (!(await u.getIdTokenResult()).claims.email_verified) await u.getIdToken(true);
     const snap = await getDoc(ref('users', u.uid));
-    if (!snap.exists()) fail(401, 'Please log in');
-    return { id: u.uid, email: u.email, ...snap.data() };
+    if (snap.exists() && snap.data().deleted) {
+      // An account deletion that closed the profile but couldn't remove the login: finish it.
+      if (snap.data().self_closed) await deleteUser(u).catch(() => {});
+      await signOut(auth);
+      fail(401, 'This account has been closed');
+    }
+    return { user: u, profile: snap.exists() ? snap.data() : null };
+  }
+
+  /** The signed-in, verified resident; every block-scoped route starts here. */
+  async function current() {
+    const { user, profile } = await session();
+    if (!user.emailVerified) fail(403, 'Verify your email address first');
+    if (!profile) fail(403, 'Join your block first');
+    return { id: user.uid, email: user.email, ...profile };
+  }
+
+  /** GET /api/me for every onboarding stage; `block` is null until the user has joined one. */
+  async function meState() {
+    const { user, profile } = await session();
+    if (!profile) return { id: user.uid, email: user.email, email_verified: user.emailVerified, block: null };
+    return { ...(await meView({ id: user.uid, email: user.email, ...profile })), email_verified: true };
   }
 
   async function blockUsers(blockId) {
     const snap = await getDocs(query(collection(db, 'users'), where('block_id', '==', blockId)));
-    return new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    // tombstones (closed accounts) aren't neighbours; their loans show "Former resident"
+    return new Map(snap.docs.filter((d) => !d.data().deleted).map((d) => [d.id, { id: d.id, ...d.data() }]));
   }
 
   async function blockRatings(blockId) {
@@ -121,8 +157,21 @@ export function createBackend(app, { today = sgToday } = {}) {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   }
 
+  /**
+   * Ratings received by a user, newest first, keeping only each rater's most recent one.
+   * Profiles count one rating per rater -> ratee pair, so repeat (or staged) loans between
+   * the same two people can't pile up stars.
+   */
+  function ratingsFor(userId, ratings) {
+    const seen = new Set();
+    return ratings
+      .filter((r) => r.ratee_id === userId)
+      .sort((a, b) => (b.created_at?.toMillis?.() ?? 0) - (a.created_at?.toMillis?.() ?? 0))
+      .filter((r) => !seen.has(r.rater_id) && seen.add(r.rater_id));
+  }
+
   function publicUser(u, ratings) {
-    const mine = ratings.filter((r) => r.ratee_id === u.id);
+    const mine = ratingsFor(u.id, ratings);
     const avg = mine.length ? Math.round((mine.reduce((s, r) => s + r.stars, 0) / mine.length) * 10) / 10 : null;
     return {
       id: u.id, block_id: u.block_id, name: u.name, unit: u.unit, bio: u.bio,
@@ -273,6 +322,8 @@ export function createBackend(app, { today = sgToday } = {}) {
       last_message: sorted.at(-1)?.body ?? null,
       role: r.lender_id === me.id ? 'lender' : 'borrower',
       overdue: r.status === 'borrowed' && r.end_date < t,
+      // a pending request whose start date has passed can't be approved until the borrower picks new dates
+      expired: r.status === 'pending' && r.start_date < t,
       days_left: ACTIVE.includes(r.status) ? daysBetween(t, r.end_date) : null,
       my_rating: rating(mine),
       their_rating: rating(theirs),
@@ -313,6 +364,14 @@ export function createBackend(app, { today = sgToday } = {}) {
     return [...a.docs, ...b.docs];
   }
 
+  /** On account deletion, close pending requests: outgoing -> cancelled, incoming -> declined. */
+  function closePendingRequests(batch, me, reqs) {
+    for (const d of reqs.filter((x) => x.data().status === 'pending')) {
+      const status = d.data().borrower_id === me.id ? 'cancelled' : 'declined';
+      batch.update(d.ref, { status, updated_at: serverTimestamp() });
+    }
+  }
+
   // ---------- routes ----------
   const routes = [];
   const on = (method, pattern, handler) => {
@@ -332,52 +391,119 @@ export function createBackend(app, { today = sgToday } = {}) {
   });
 
   // ----- auth & profile -----
+  // Signing up only creates the login and sends a verification email. Joining a block is a
+  // separate step (POST /api/blocks/join) once the address is verified.
   on('POST', '/api/auth/signup', async (_, body) => {
-    const name = str(body.name, 'Name', { required: true, max: 60 });
     const email = str(body.email, 'Email', { required: true, max: 120 }).toLowerCase();
     const password = String(body.password ?? '');
-    const postal = str(body.postal_code, 'Postal code', { required: true, max: 6 });
-    const unit = str(body.unit, 'Unit', { max: 20 });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'Enter a valid email');
     if (password.length < 8) fail(400, 'Password must be at least 8 characters');
-    if (!/^\d{6}$/.test(postal)) fail(400, 'Postal code must be 6 digits');
-    const pre = await getDoc(ref('blocks', postal));
-    if (pre.exists() && pre.data().memberCount >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
-    const blockName = str(body.block_name, 'Block name', { max: 80 }) || `Block ${postal}`;
-
     const cred = await createUserWithEmailAndPassword(auth, email, password);
-    try {
-      await runTransaction(db, async (t) => {
-        const b = await t.get(ref('blocks', postal));
-        if (b.exists()) {
-          const n = b.data().memberCount;
-          if (n >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
-          t.update(b.ref, { memberCount: n + 1 });
-        } else {
-          t.set(b.ref, { postal_code: postal, name: blockName, memberCount: 1, created_at: serverTimestamp() });
-        }
-        t.set(ref('users', cred.user.uid), { block_id: postal, name, unit, bio: '', created_at: serverTimestamp() });
-      });
-    } catch (e) {
-      await deleteUser(cred.user).catch(() => {}); // don't leave a login without a profile
-      throw e;
-    }
-    return { status: 201, body: await meView(await current()) };
+    await sendEmailVerification(cred.user).catch(() => {}); // can be re-sent from the verify screen
+    return { status: 201, body: await meState() };
+  });
+
+  on('POST', '/api/auth/verify/resend', async () => {
+    const { user } = await session();
+    if (user.emailVerified) fail(409, 'Your email is already verified');
+    await sendEmailVerification(user);
+    return { status: 204 };
+  });
+
+  /** After clicking the link in the email: refresh the token so the rules see email_verified. */
+  on('POST', '/api/auth/verify/check', async () => {
+    const { user } = await session();
+    await user.reload();
+    await user.getIdToken(true);
+    return meState();
   });
 
   on('POST', '/api/auth/login', async (_, body) => {
-    await signInWithEmailAndPassword(auth, String(body.email ?? '').trim().toLowerCase(), String(body.password ?? ''));
+    const cred = await signInWithEmailAndPassword(auth, String(body.email ?? '').trim().toLowerCase(), String(body.password ?? ''));
+    // Accounts from before email verification existed never got a link: send one now.
+    if (!cred.user.emailVerified) await sendEmailVerification(cred.user).catch(() => {});
+    return meState();
+  });
+
+  // ----- joining a block -----
+  on('POST', '/api/blocks/join', async (_, body) => {
+    const { user, profile } = await session();
+    if (!user.emailVerified) fail(403, 'Verify your email address first');
+    if (profile) fail(409, 'You have already joined a block');
+    const name = str(body.name, 'Name', { required: true, max: 60 });
+    const postal = str(body.postal_code, 'Postal code', { required: true, max: 6 });
+    const unit = str(body.unit, 'Unit', { max: 20 });
+    const invite = str(body.invite, 'Invite code', { max: 20 }).toUpperCase().replace(/[\s-]/g, '');
+    if (!/^\d{6}$/.test(postal)) fail(400, 'Postal code must be 6 digits');
+    const pre = await getDoc(ref('blocks', postal));
+    const residents = pre.exists() ? pre.data().memberCount : 0;
+    if (residents >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
+    if (residents > 0 && !invite) fail(400, 'Ask a neighbour in this block for an invite code');
+    if (residents > 0 && !INVITE_RE.test(invite)) fail(403, 'That invite code is not valid');
+    const blockName = str(body.block_name, 'Block name', { max: 80 }) || `Block ${postal}`;
+
     try {
-      return await meView(await current());
+      await runTransaction(db, async (t) => {
+        const b = await t.get(ref('blocks', postal));
+        const n = b.exists() ? b.data().memberCount : 0;
+        if (n >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
+        const prof = { block_id: postal, name, unit, bio: '', created_at: serverTimestamp() };
+        if (!b.exists()) {
+          t.set(b.ref, { postal_code: postal, name: blockName, memberCount: 1, created_at: serverTimestamp() });
+        } else if (n === 0) {
+          // an emptied block: the newcomer refounds it and may rename it
+          t.update(b.ref, { memberCount: 1, ...(str(body.block_name, 'Block name', { max: 80 }) ? { name: blockName } : {}) });
+        } else {
+          // re-checked here: someone may have founded or refilled the block since the pre-check
+          if (!invite) fail(400, 'Someone just joined this block. Ask a neighbour in it for an invite code');
+          if (!INVITE_RE.test(invite)) fail(403, 'That invite code is not valid');
+          t.update(b.ref, { memberCount: n + 1 });
+          t.delete(ref('blocks', postal, 'invites', invite)); // single use
+          prof.invite = invite;
+        }
+        t.set(ref('users', user.uid), prof);
+      });
     } catch (e) {
-      await signOut(auth);
+      if (e?.code === 'permission-denied' && invite) fail(403, 'That invite code is invalid or has expired. Ask a neighbour for a new one.');
       throw e;
     }
+    return { status: 201, body: await meState() };
+  });
+
+  // ----- invites (residents let neighbours in) -----
+  const inviteView = (d) => {
+    const created = d.data().created_at?.toDate?.() ?? new Date();
+    return { code: d.id, created_at: ts(d.data().created_at), expires_at: new Date(created.getTime() + INVITE_DAYS * 86400000).toISOString() };
+  };
+
+  on('GET', '/api/invites', async () => {
+    const me = await current();
+    const snap = await getDocs(query(collection(db, 'blocks', me.block_id, 'invites'), where('created_by', '==', me.id)));
+    const cutoff = Date.now() - INVITE_DAYS * 86400000;
+    const [live, expired] = [[], []];
+    for (const d of snap.docs) ((d.data().created_at?.toMillis?.() ?? Date.now()) > cutoff ? live : expired).push(d);
+    await Promise.all(expired.map((d) => deleteDoc(d.ref).catch(() => {}))); // tidy up
+    return live.sort((a, b) => (b.data().created_at?.toMillis?.() ?? 0) - (a.data().created_at?.toMillis?.() ?? 0)).map(inviteView);
+  });
+
+  on('POST', '/api/invites', async () => {
+    const me = await current();
+    const r = ref('blocks', me.block_id, 'invites', newInviteCode());
+    await setDoc(r, { created_by: me.id, created_at: serverTimestamp() });
+    return { status: 201, body: inviteView(await getDoc(r)) };
+  });
+
+  on('DELETE', '/api/invites/:code', async ({ code }) => {
+    const me = await current();
+    const snap = await get(ref('blocks', me.block_id, 'invites', String(code).toUpperCase()));
+    if (!snap?.exists() || snap.data().created_by !== me.id) fail(404, 'Invite not found');
+    await deleteDoc(snap.ref);
+    return { status: 204 };
   });
 
   on('POST', '/api/auth/logout', async () => { await signOut(auth); return { status: 204 }; });
 
-  on('GET', '/api/me', async () => meView(await current()));
+  on('GET', '/api/me', async () => meState());
 
   on('PATCH', '/api/me', async (_, b) => {
     const me = await current();
@@ -394,30 +520,59 @@ export function createBackend(app, { today = sgToday } = {}) {
       await updatePassword(auth.currentUser, String(b.new_password));
     }
     await updateDoc(ref('users', me.id), patch);
-    return meView({ ...me, ...patch });
+    return { ...(await meView({ ...me, ...patch })), email_verified: true };
   });
+
+  /** Account deletion: remove every message I sent, one batch per request (keeps each batch's
+   *  rules evaluation to a single request doc). Ratings are kept as neighbours' reputation. */
+  async function deleteMyMessages(me, reqDocs) {
+    for (const r of reqDocs) {
+      const msgs = await getDocs(collection(db, 'requests', r.id, 'messages'));
+      const mine = msgs.docs.filter((m) => m.data().sender_id === me.id);
+      for (let i = 0; i < mine.length; i += 500) { // a batch holds at most 500 writes
+        const batch = writeBatch(db);
+        mine.slice(i, i + 500).forEach((m) => batch.delete(m.ref));
+        await batch.commit();
+      }
+    }
+  }
 
   on('DELETE', '/api/me', async (_, b) => {
     const me = await current();
     try {
       await reauthenticateWithCredential(auth.currentUser, EmailAuthProvider.credential(me.email, String(b.password ?? '')));
     } catch { fail(400, 'Enter your current password to delete your account'); }
-    const reqs = await myRequests(me);
+    // Do every read first, so a refused read fails before anything has been changed.
+    const [reqs, items, invites] = await Promise.all([
+      myRequests(me),
+      getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false))),
+      getDocs(query(collection(db, 'blocks', me.block_id, 'invites'), where('created_by', '==', me.id))),
+    ]);
     if (reqs.some((d) => ACTIVE.includes(d.data().status))) fail(409, 'Finish or cancel your active loans before deleting your account');
-    // Listings are soft-deleted so neighbours' loan history and ratings stay intact.
-    const items = await getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false)));
+    await deleteMyMessages(me, reqs);
+    // Listings are soft-deleted so neighbours' loan history and ratings stay intact; my open
+    // invites go too (only I can revoke them, and only while I'm a resident).
     const batch = writeBatch(db);
+    closePendingRequests(batch, me, reqs);
     for (const it of items.docs.filter((d) => d.data().owner_id === me.id)) {
       batch.update(it.ref, { deleted: true, available: false, photo_id: null, updated_at: serverTimestamp() });
       if (it.data().photo_id) batch.delete(ref('photos', it.data().photo_id));
     }
+    invites.docs.forEach((d) => batch.delete(d.ref));
     await batch.commit();
+    // The profile becomes a blank tombstone rather than disappearing, so this login can't
+    // rejoin another block; the slot in my block is freed in the same write.
     await runTransaction(db, async (t) => {
       const blk = await t.get(ref('blocks', me.block_id));
       t.update(blk.ref, { memberCount: blk.data().memberCount - 1 });
-      t.delete(ref('users', me.id));
+      t.update(ref('users', me.id), { name: '', unit: '', bio: '', deleted: true, self_closed: true });
     });
-    await deleteUser(auth.currentUser);
+    try {
+      await deleteUser(auth.currentUser);
+    } catch {
+      // The profile is already closed; the next login attempt removes the login (see session()).
+      await signOut(auth).catch(() => {});
+    }
     return { status: 204 };
   });
 
@@ -438,9 +593,7 @@ export function createBackend(app, { today = sgToday } = {}) {
     const [users, ratings] = await Promise.all([blockUsers(me.block_id), blockRatings(me.block_id)]);
     const u = users.get(id);
     if (!u) fail(404, 'Neighbour not found');
-    const received = ratings
-      .filter((r) => r.ratee_id === id)
-      .sort((a, b) => (b.created_at?.toMillis?.() ?? 0) - (a.created_at?.toMillis?.() ?? 0))
+    const received = ratingsFor(id, ratings)
       .map((r) => ({
         id: r.id, stars: r.stars, comment: r.comment, created_at: ts(r.created_at), rater_id: r.rater_id,
         rater_name: nameOf(users, r.rater_id), item_title: r.item_title, ratee_role: r.ratee_role,
@@ -604,15 +757,40 @@ export function createBackend(app, { today = sgToday } = {}) {
       const who = TRANSITIONS[r.status]?.[b.status];
       if (!who) fail(409, `Can't change a ${r.status} request to ${b.status}`);
       if (who !== 'either' && who !== role) fail(403, `Only the ${who} can mark this ${b.status}`);
-      const batch = writeBatch(db);
+      // checked before writing: the rules enforce this too, but a denied write reads as 404
+      if (b.status === 'approved' && r.start_date < today()) fail(409, 'These dates have passed – ask the borrower to pick new dates');
+      if (b.status === 'borrowed' && r.start_date > today()) fail(409, `This loan starts on ${r.start_date}. You can mark it handed over from then.`);
+      if (b.status === 'approved') {
+        const bp = await get(ref('users', r.borrower_id));
+        if (!bp?.exists() || bp.data().deleted) fail(409, 'This neighbour has left BlockShare, so the request can no longer be approved');
+      }
+      let batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
+      let freesBooking = false;
       if (role === 'lender') {
         const itemSnap = await getDoc(ref('items', r.item_id));
         const item = itemSnap.data();
         if (b.status === 'approved') assertNoOverlap(item, r.start_date, r.end_date, r.id);
         if (!item.deleted) batch.update(itemSnap.ref, { bookings: bookingsWith(item, r, b.status), updated_at: serverTimestamp() });
+      } else if (r.status === 'approved' && b.status === 'cancelled') {
+        // free the dates now; the rules let a borrower drop only their own booking entry
+        const itemSnap = await getDoc(ref('items', r.item_id));
+        const item = itemSnap.data();
+        if (item && !item.deleted && (item.bookings ?? []).some((x) => x.request_id === r.id)) {
+          batch.update(itemSnap.ref, { bookings: bookingsWith(item, r, b.status), updated_at: serverTimestamp() });
+          freesBooking = true;
+        }
       }
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (e) {
+        // The owner changed the item's bookings between our read and write, so the rules refused
+        // the booking edit. Still cancel; the owner's next syncBookings frees the dates.
+        if (!freesBooking || e?.code !== 'permission-denied') throw e;
+        batch = writeBatch(db);
+        batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
+        await batch.commit();
+      }
     }
     return requestView(id, (await getDoc(ref('requests', id))).data(), me, await blockUsers(me.block_id));
   });
@@ -625,9 +803,12 @@ export function createBackend(app, { today = sgToday } = {}) {
     if (!deletable.includes(r.status)) {
       fail(409, r.status === 'returned' ? 'Completed loans are kept as history' : `You can't delete a ${r.status} request`);
     }
+    // Delete the whole thread (both parties' messages) with the request, in one batch: the rules
+    // only allow deleting the other person's messages while the request goes in the same write.
+    // A batch holds at most 500 writes, which a single loan's thread won't reach.
     const msgs = await getDocs(collection(db, 'requests', id, 'messages'));
     const batch = writeBatch(db);
-    msgs.docs.filter((m) => m.data().sender_id === me.id).forEach((m) => batch.delete(m.ref));
+    msgs.docs.forEach((m) => batch.delete(m.ref));
     batch.delete(ref('requests', id));
     await batch.commit();
     return { status: 204 };

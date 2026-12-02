@@ -92,7 +92,7 @@ export async function seed({ today = sgToday() } = {}) {
   });
 
   for (const u of USERS) {
-    await auth.createUser({ uid: u.key, email: `${u.key}@blockshare.test`, password: SEED_PASSWORD, displayName: u.name });
+    await auth.createUser({ uid: u.key, email: `${u.key}@blockshare.test`, password: SEED_PASSWORD, displayName: u.name, emailVerified: true });
     batch.set(db.doc(`users/${u.key}`), { block_id: BLOCKS[u.block].postal, name: u.name, unit: u.unit, bio: u.bio, created_at: at(addDays(today, -45)) });
   }
 

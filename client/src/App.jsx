@@ -1,6 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
+import { AppContext } from './appContext.js';
+import { ErrorNote } from './ui.jsx';
 import Auth from './pages/Auth.jsx';
+import Onboarding from './pages/Onboarding.jsx';
 import Browse from './pages/Browse.jsx';
 import ItemDetail from './pages/ItemDetail.jsx';
 import ItemForm from './pages/ItemForm.jsx';
@@ -11,19 +14,13 @@ import Neighbours from './pages/Neighbours.jsx';
 import UserProfile from './pages/UserProfile.jsx';
 import Profile from './pages/Profile.jsx';
 
-const Ctx = createContext(null);
-export const useApp = () => useContext(Ctx);
-
-export function navigate(to) {
-  window.location.hash = to;
-}
+const currentRoute = () => window.location.hash.replace(/^#/, '') || '/';
 
 function useHashRoute() {
-  const get = () => window.location.hash.replace(/^#/, '') || '/';
-  const [route, setRoute] = useState(get);
+  const [route, setRoute] = useState(currentRoute);
   useEffect(() => {
     const on = () => {
-      setRoute(get());
+      setRoute(currentRoute());
       window.scrollTo(0, 0);
     };
     window.addEventListener('hashchange', on);
@@ -73,17 +70,25 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  useEffect(() => {
-    const t = setTimeout(() => setSlow(true), 3000); // free hosting sleeps when idle
-    api.get('/api/me').then(setMe).catch(() => setMe(null)).finally(() => clearTimeout(t));
-    api.get('/api/meta').then(setMeta).catch(() => {});
+  const [bootError, setBootError] = useState('');
+  const loadMe = useCallback(() => {
+    setBootError('');
+    const t = setTimeout(() => setSlow(true), 3000); // slow or offline connection
+    api.get('/api/me').then(setMe)
+      // only "not signed in" means logged out; anything else (offline, server error) can be retried
+      .catch((e) => (e.status === 401 ? setMe(null) : setBootError(e.message)))
+      .finally(() => clearTimeout(t));
   }, []);
+  useEffect(() => {
+    loadMe();
+    api.get('/api/meta').then(setMeta).catch(() => {});
+  }, [loadMe]);
 
   // Count of loans needing my attention (incoming pending + overdue), refreshed on navigation.
   useEffect(() => {
-    if (!me) return;
+    if (!me?.block) return;
     api.get('/api/requests').then((rs) =>
-      setBadge(rs.filter((r) => (r.role === 'lender' && r.status === 'pending') || r.overdue).length),
+      setBadge(rs.filter((r) => (r.role === 'lender' && r.status === 'pending' && !r.expired) || r.overdue).length),
     ).catch(() => {});
   }, [me, route]);
 
@@ -92,7 +97,8 @@ export default function App() {
       <div className="boot">
         <div className="center">
           <span className="spinner" /> Loading BlockShare…
-          {slow && <p className="muted small">Still connecting… check your internet connection.</p>}
+          {slow && !bootError && <p className="muted small">Still connecting… check your internet connection.</p>}
+          {bootError && <ErrorNote error={bootError} onRetry={loadMe} />}
         </div>
       </div>
     );
@@ -101,16 +107,25 @@ export default function App() {
 
   if (!me) {
     return (
-      <Ctx.Provider value={ctx}>
+      <AppContext.Provider value={ctx}>
         <Auth />
         <Toast toast={toast} />
-      </Ctx.Provider>
+      </AppContext.Provider>
+    );
+  }
+
+  if (!me.block) { // signed in, but email not verified or no block joined yet
+    return (
+      <AppContext.Provider value={ctx}>
+        <Onboarding />
+        <Toast toast={toast} />
+      </AppContext.Provider>
     );
   }
 
   const [Page, params] = match(route);
   return (
-    <Ctx.Provider value={ctx}>
+    <AppContext.Provider value={ctx}>
       <header className="topbar">
         <div className="topbar-inner">
           <a href="#/" className="brand">
@@ -144,7 +159,7 @@ export default function App() {
         ))}
       </nav>
       <Toast toast={toast} />
-    </Ctx.Provider>
+    </AppContext.Provider>
   );
 }
 

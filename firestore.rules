@@ -5,17 +5,29 @@ rules_version = '2';
 // date limits, messaging between the two parties, and rating rules.
 // Not enforceable here (needs a query): overlapping bookings and "no active loans"
 // before deleting a listing/account. The client checks those.
+//
+// Residency: every write and every read of block data needs a verified email. Joining a
+// block that already has residents needs a one-time invite code from one of them
+// (blocks/{postal}/invites/{code}, valid 7 days). Profiles are never deleted: deleting an
+// account turns the profile into a tombstone, so the same login can't hop to another block.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     // ---------- helpers ----------
-    function signedIn() { return request.auth != null; }
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
     function uid() { return request.auth.uid; }
     function userPath(id) { return /databases/$(database)/documents/users/$(id); }
     function blockPath(id) { return /databases/$(database)/documents/blocks/$(id); }
     function itemPath(id) { return /databases/$(database)/documents/items/$(id); }
     function requestPath(id) { return /databases/$(database)/documents/requests/$(id); }
-    function myBlock() { return get(userPath(uid())).data.block_id; }
+    function invitePath(b, code) { return /databases/$(database)/documents/blocks/$(b)/invites/$(code); }
+    function isGone(u) { return u.get('deleted', false) == true; }
+    // A removed resident (tombstoned profile) belongs to no block.
+    function myBlock() {
+      let u = get(userPath(uid())).data;
+      return isGone(u) ? '' : u.block_id;
+    }
+    function inviteLife() { return duration.value(7, 'd'); }
 
     function isStr(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
     function isDate(v) { return v is string && v.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'); }
@@ -27,17 +39,20 @@ service cloud.firestore {
     function onlyChanged(keys) { return changed().hasOnly(keys); }
     function unchanged(keys) { return !changed().hasAny(keys); }
 
-    // Start is today or later in Singapore time (UTC+8); length within the item's limit.
+    // Date d is today or later in Singapore time (UTC+8).
+    function notPast(d) { return toTs(d) > request.time + duration.value(8, 'h') - duration.value(1, 'd'); }
+    // Start is today or later in Singapore time; length within the item's limit.
     function validDates(s, e, maxDays) {
       return isDate(s) && isDate(e)
         && toTs(e) >= toTs(s)
-        && toTs(s) > request.time + duration.value(8, 'h') - duration.value(1, 'd')
+        && notPast(s)
         && toTs(e) - toTs(s) <= duration.value(maxDays - 1, 'd');
     }
 
     // ---------- blocks (one per postal code; memberCount capped at 10) ----------
     match /blocks/{postal} {
-      allow read: if true; // the join screen shows the block name before sign-up
+      // The join screen looks up one postal code; listing every block is not allowed.
+      allow get: if true;
 
       allow create: if signedIn()
         && postal.matches('[0-9]{6}')
@@ -49,17 +64,40 @@ service cloud.firestore {
         && !exists(userPath(uid()))
         && getAfter(userPath(uid())).data.block_id == postal;
 
-      allow update: if signedIn() && onlyChanged(['memberCount']) && (
-        // joining: +1 together with creating my profile in this block
-        (request.resource.data.memberCount == resource.data.memberCount + 1
+      allow update: if signedIn() && (
+        // joining: +1 together with creating my profile in this block. Whoever rejoins an
+        // emptied block (0 residents) may also rename it, like a founder.
+        ((onlyChanged(['memberCount'])
+            || (resource.data.memberCount == 0 && onlyChanged(['memberCount', 'name'])
+                && isStr(request.resource.data.name, 1, 80)))
+          && request.resource.data.memberCount == resource.data.memberCount + 1
           && request.resource.data.memberCount <= 10
           && !exists(userPath(uid()))
           && getAfter(userPath(uid())).data.block_id == postal)
-        // leaving: -1 together with deleting my profile
-        || (request.resource.data.memberCount == resource.data.memberCount - 1
+        // leaving: -1 together with tombstoning my own profile (account deletion)
+        || (onlyChanged(['memberCount'])
+          && request.resource.data.memberCount == resource.data.memberCount - 1
           && get(userPath(uid())).data.block_id == postal
-          && !existsAfter(userPath(uid())))
+          && !isGone(get(userPath(uid())).data)
+          && isGone(getAfter(userPath(uid())).data))
       );
+
+      // One-time invite codes, created by residents and consumed by whoever joins with one.
+      match /invites/{code} {
+        allow read: if signedIn() && myBlock() == postal;
+        allow create: if signedIn() && myBlock() == postal
+          && code.matches('[A-HJ-NP-Z2-9]{10}')
+          && request.resource.data.keys().hasOnly(['created_by', 'created_at'])
+          && request.resource.data.created_by == uid()
+          && request.resource.data.created_at == request.time;
+        allow delete: if signedIn() && (
+          // the resident who made it revokes it
+          (resource.data.created_by == uid() && myBlock() == postal)
+          // or a newcomer uses it up while creating their profile in this block
+          || (!exists(userPath(uid()))
+            && getAfter(userPath(uid())).data.block_id == postal
+            && getAfter(userPath(uid())).data.invite == code));
+      }
     }
 
     // ---------- users (profiles; email stays in Firebase Auth only) ----------
@@ -67,25 +105,47 @@ service cloud.firestore {
       return isStr(d.name, 1, 60) && isStr(d.unit, 0, 20) && isStr(d.bio, 0, 300);
     }
 
+    // Founding a new block, refounding an emptied one, or holding a live invite to it,
+    // which must be used up (deleted) in the same write.
+    function mayJoin(d) {
+      return !exists(blockPath(d.block_id))
+        || get(blockPath(d.block_id)).data.memberCount == 0
+        || (d.get('invite', null) is string
+          && exists(invitePath(d.block_id, d.invite))
+          && !existsAfter(invitePath(d.block_id, d.invite))
+          && get(invitePath(d.block_id, d.invite)).data.created_at + inviteLife() > request.time
+          // codes die with their creator: a removed or departed resident's invites stop working
+          && inviterActive(d.block_id, get(invitePath(d.block_id, d.invite)).data.created_by));
+    }
+    function inviterActive(b, by) {
+      let u = get(userPath(by)).data;
+      return u.block_id == b && !isGone(u);
+    }
+
     match /users/{userId} {
       allow read: if signedIn() && (userId == uid() || resource.data.block_id == myBlock());
 
       allow create: if signedIn() && userId == uid()
-        && request.resource.data.keys().hasOnly(['block_id', 'name', 'unit', 'bio', 'created_at'])
+        && request.resource.data.keys().hasOnly(['block_id', 'name', 'unit', 'bio', 'created_at', 'invite'])
         && validProfile(request.resource.data)
         && request.resource.data.created_at == request.time
         // the block's member count must go up by one in the same write
         && getAfter(blockPath(request.resource.data.block_id)).data.memberCount ==
            (exists(blockPath(request.resource.data.block_id))
-             ? get(blockPath(request.resource.data.block_id)).data.memberCount + 1 : 1);
+             ? get(blockPath(request.resource.data.block_id)).data.memberCount + 1 : 1)
+        && mayJoin(request.resource.data);
 
-      allow update: if signedIn() && userId == uid()
-        && onlyChanged(['name', 'unit', 'bio'])
-        && validProfile(request.resource.data);
-
-      allow delete: if signedIn() && userId == uid()
-        && getAfter(blockPath(resource.data.block_id)).data.memberCount ==
-           get(blockPath(resource.data.block_id)).data.memberCount - 1;
+      allow update: if signedIn() && userId == uid() && !isGone(resource.data) && (
+        (onlyChanged(['name', 'unit', 'bio']) && validProfile(request.resource.data))
+        // account deletion: blank the profile, keep it as a tombstone, free the block slot
+        || (request.resource.data.keys().hasOnly(['block_id', 'name', 'unit', 'bio', 'created_at', 'invite', 'deleted', 'self_closed'])
+          && request.resource.data.deleted == true
+          && request.resource.data.get('self_closed', true) == true
+          && request.resource.data.name == '' && request.resource.data.unit == '' && request.resource.data.bio == ''
+          && unchanged(['block_id', 'created_at'])
+          && getAfter(blockPath(resource.data.block_id)).data.memberCount ==
+             get(blockPath(resource.data.block_id)).data.memberCount - 1));
+      // no delete: a profile can't be dropped to rejoin elsewhere
     }
 
     // ---------- items (soft-deleted, never hard-deleted) ----------
@@ -113,11 +173,30 @@ service cloud.firestore {
         && request.resource.data.bookings.size() == 0
         && request.resource.data.created_at == request.time;
 
-      allow update: if signedIn()
-        && resource.data.owner_id == uid()
-        && resource.data.deleted == false
-        && validItem(request.resource.data)
-        && unchanged(['owner_id', 'block_id', 'created_at']);
+      allow update: if signedIn() && resource.data.deleted == false && (
+        (resource.data.owner_id == uid()
+          && validItem(request.resource.data)
+          && unchanged(['owner_id', 'block_id', 'created_at']))
+        || borrowerReleasesBooking(itemId));
+
+      // A borrower cancelling their approved loan drops exactly their own entry from
+      // bookings, in the same batch as the cancel, so the dates free up right away.
+      function borrowerReleasesBooking(itemId) {
+        let before = resource.data.bookings;
+        let after = request.resource.data.bookings;
+        let removed = before.removeAll(after);
+        return onlyChanged(['bookings', 'updated_at'])
+          && request.resource.data.updated_at == request.time
+          && removed.size() == 1
+          && after.size() == before.size() - 1
+          && before.hasAll(after)
+          && releasesOwnLoan(removed[0].request_id, itemId);
+      }
+      function releasesOwnLoan(reqId, itemId) {
+        let r = get(requestPath(reqId)).data;
+        return r.borrower_id == uid() && r.item_id == itemId && r.status == 'approved'
+          && getAfter(requestPath(reqId)).data.status == 'cancelled';
+      }
     }
 
     // ---------- photos (compressed data URLs, one doc per photo) ----------
@@ -138,8 +217,12 @@ service cloud.firestore {
       let from = resource.data.status;
       let to = request.resource.data.status;
       return resource.data.lender_id == uid() && onlyChanged(['status', 'updated_at']) && (
-        (from == 'pending' && to in ['approved', 'declined'])
-        || (from == 'approved' && to in ['borrowed', 'cancelled'])
+        (from == 'pending' && to == 'declined')
+        || (from == 'pending' && to == 'approved' && notPast(resource.data.start_date)
+          && !isGone(get(userPath(resource.data.borrower_id)).data)) // borrower still a resident
+        || (from == 'approved' && to == 'cancelled')
+        // handed over only once the start date has arrived (Singapore time)
+        || (from == 'approved' && to == 'borrowed' && toTs(resource.data.start_date) <= request.time + duration.value(8, 'h'))
         || (from == 'borrowed' && to == 'returned'));
     }
     function borrowerCancel() {
@@ -195,8 +278,17 @@ service cloud.firestore {
         allow update: if signedIn() && resource.data.sender_id == uid()
           && isParticipant(get(requestPath(reqId)).data)
           && onlyChanged(['body']) && isStr(request.resource.data.body, 1, 1000);
-        allow delete: if signedIn() && resource.data.sender_id == uid()
-          && isParticipant(get(requestPath(reqId)).data);
+        // Normally only the sender may delete a message. A participant may delete ANY message of
+        // the request when the request itself is deleted in the same batch (get() sees the state
+        // before the write, existsAfter() the state after), so no thread is left orphaned and
+        // unreachable. The request's own delete rule still decides whether that is allowed.
+        // Limits: the batch must hold the request delete, so a thread is wiped in one batch of
+        // at most 500 writes. Every message delete reads the same request doc; Firebase may cache
+        // repeated get/exists calls on one doc, which keeps us under the rules doc-access limit
+        // (10 per single-doc op, 20 per batch/transaction). Verified in the emulator with a
+        // 27-message thread (see test/backend.test.js).
+        allow delete: if signedIn() && isParticipant(get(requestPath(reqId)).data)
+          && (resource.data.sender_id == uid() || !existsAfter(requestPath(reqId)));
       }
     }
 

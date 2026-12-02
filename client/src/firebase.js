@@ -28,8 +28,11 @@ const prodConfig = {
 export const firebaseApp = initializeApp(useEmulators ? EMULATOR_CONFIG : prodConfig);
 
 if (useEmulators) {
-  connectAuthEmulator(getAuth(firebaseApp), 'http://127.0.0.1:9099', { disableWarnings: true });
-  connectFirestoreEmulator(getFirestore(firebaseApp), '127.0.0.1', 8085);
+  // Defaults match firebase.json; override to run a second copy next to `npm run dev`.
+  const authHost = import.meta.env.VITE_AUTH_EMULATOR_HOST || '127.0.0.1:9099';
+  const [fsHost, fsPort] = (import.meta.env.VITE_FIRESTORE_EMULATOR_HOST || '127.0.0.1:8085').split(':');
+  connectAuthEmulator(getAuth(firebaseApp), `http://${authHost}`, { disableWarnings: true });
+  connectFirestoreEmulator(getFirestore(firebaseApp), fsHost, Number(fsPort));
 } else if (prodConfig.measurementId) {
   // Analytics is optional and only loads where the browser supports it.
   import('firebase/analytics')

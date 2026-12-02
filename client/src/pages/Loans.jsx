@@ -1,19 +1,19 @@
-import { useEffect, useState } from 'react';
-import { api } from '../api.js';
-import { Avatar, Empty, ErrorNote, fmtRange, ItemThumb, Loading, Section, StatusBadge } from '../ui.jsx';
+import { useState } from 'react';
+import { fmtRange } from '../format.js';
+import { Avatar, Empty, ItemThumb, Loader, Section, StatusBadge } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 function tabFromHash() {
   return window.location.hash.includes('tab=borrowing') ? 'borrowing' : 'lending';
 }
 
 export default function Loans() {
-  const [all, setAll] = useState(null);
+  const load = useLoad('/api/requests');
+  return <Loader load={load}>{(all) => <LoanTabs all={all} />}</Loader>;
+}
+
+function LoanTabs({ all }) {
   const [tab, setTab] = useState(tabFromHash);
-  const [error, setError] = useState('');
-
-  useEffect(() => { api.get('/api/requests').then(setAll).catch((e) => setError(e.message)); }, []);
-  if (!all) return error ? <ErrorNote error={error} /> : <Loading />;
-
   const lending = all.filter((r) => r.role === 'lender');
   const borrowing = all.filter((r) => r.role === 'borrower');
   const list = tab === 'lending' ? lending : borrowing;
@@ -66,6 +66,7 @@ export default function Loans() {
 
 function hint(r) {
   if (r.overdue) return r.role === 'lender' ? `${-r.days_left} day(s) overdue. Send a nudge?` : `${-r.days_left} day(s) overdue. Please return it!`;
+  if (r.expired) return r.role === 'lender' ? 'Dates have passed. Ask the borrower to pick new dates' : 'Dates have passed. Pick new dates';
   if (r.status === 'pending') return r.role === 'lender' ? 'Waiting for you to approve or decline' : 'Waiting for the owner to respond';
   if (r.status === 'approved') return r.days_left !== null ? 'Approved. Arrange the handover' : '';
   if (r.status === 'borrowed') return `Due back in ${r.days_left} day(s)`;
@@ -80,7 +81,7 @@ function LoanRow({ r }) {
       <div className="list-row-main">
         <ItemThumb item={r} className="thumb-sm" />
         <div className="grow">
-          <div className="loan-top"><strong>{r.item_title}</strong> <StatusBadge status={r.status} overdue={r.overdue} />{r.item_deleted && <span className="small muted">listing removed</span>}</div>
+          <div className="loan-top"><strong>{r.item_title}</strong> <StatusBadge status={r.status} overdue={r.overdue} expired={r.expired} />{r.item_deleted && <span className="small muted">listing removed</span>}</div>
           <div className="small muted">
             <Avatar name={other.name} size={18} /> {r.role === 'lender' ? 'to' : 'from'} {other.name} {other.unit} · {fmtRange(r.start_date, r.end_date)}
           </div>

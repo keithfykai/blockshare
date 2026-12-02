@@ -6,9 +6,6 @@ import { createBackend, ApiError } from './backend.js';
 export { ApiError };
 const backend = createBackend(firebaseApp);
 
-/** Photos are data URLs now; kept so components don't need to care. */
-export const assetUrl = (p) => p;
-
 export const api = {
   get: (url) => backend.request('GET', url),
   post: (url, body) => backend.request('POST', url, body ?? {}),

@@ -1,20 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../api.js';
-import { useApp } from '../App.jsx';
-import { ErrorNote, Loading, Section } from '../ui.jsx';
+import { useApp } from '../appContext.js';
+import { ErrorNote, Loader, Section } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 import { ProfileHeader, Ratings } from './UserProfile.jsx';
 
 export default function Profile() {
   const { me, setMe, notify } = useApp();
-  const [full, setFull] = useState(null);
+  // Only the ratings need the full profile; everything else renders from `me`,
+  // so Log out and Delete account stay reachable even if this load fails.
+  const full = useLoad(`/api/users/${me.id}`);
   const [form, setForm] = useState({ name: me.name, unit: me.unit, bio: me.bio });
   const [pw, setPw] = useState({ current_password: '', new_password: '' });
   const [error, setError] = useState('');
   const [pwError, setPwError] = useState('');
   const [delError, setDelError] = useState('');
   const [delPw, setDelPw] = useState('');
-
-  useEffect(() => { api.get(`/api/users/${me.id}`).then(setFull).catch(() => {}); }, [me]);
 
   async function save(e) {
     e.preventDefault();
@@ -44,10 +45,9 @@ export default function Profile() {
     } catch (err) { setDelError(err.message); }
   }
 
-  if (!full) return <Loading />;
   return (
     <>
-      <ProfileHeader u={{ ...full, ...me }} you>
+      <ProfileHeader u={{ ...full.data, ...me }} you>
         <button className="btn btn-ghost" onClick={logout}>Log out</button>
       </ProfileHeader>
       <p className="muted small">Signed in as {me.email} · {me.block.name} ({me.block.postal_code})</p>
@@ -66,7 +66,7 @@ export default function Profile() {
         </form>
       </Section>
 
-      <Ratings ratings={full.ratings} defaultOpen={false} />
+      <Loader load={full}>{(u) => <Ratings ratings={u.ratings} defaultOpen={false} />}</Loader>
 
       <Section title="Change password" defaultOpen={false}>
         <form onSubmit={changePw}>
@@ -80,7 +80,7 @@ export default function Profile() {
       </Section>
 
       <Section title="Danger zone" defaultOpen={false}>
-        <p className="muted">Deleting your account removes your profile and listings. Past loans, messages and ratings stay in your neighbours' history under "Former resident". You'll need to finish or cancel active loans first.</p>
+        <p className="muted">Deleting your account removes your profile, listings and the messages you sent. Past loans and ratings stay in your neighbours' history under "Former resident". You'll need to finish or cancel active loans first.</p>
         <label className="field"><span>Confirm with your password</span>
           <input type="password" autoComplete="current-password" value={delPw} onChange={(e) => setDelPw(e.target.value)} />
         </label>
