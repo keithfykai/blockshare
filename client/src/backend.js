@@ -313,6 +313,14 @@ export function createBackend(app, { today = sgToday } = {}) {
     return [...a.docs, ...b.docs];
   }
 
+  /** On account deletion, close pending requests: outgoing -> cancelled, incoming -> declined. */
+  function closePendingRequests(batch, me, reqs) {
+    for (const d of reqs.filter((x) => x.data().status === 'pending')) {
+      const status = d.data().borrower_id === me.id ? 'cancelled' : 'declined';
+      batch.update(d.ref, { status, updated_at: serverTimestamp() });
+    }
+  }
+
   // ---------- routes ----------
   const routes = [];
   const on = (method, pattern, handler) => {
@@ -407,6 +415,7 @@ export function createBackend(app, { today = sgToday } = {}) {
     // Listings are soft-deleted so neighbours' loan history and ratings stay intact.
     const items = await getDocs(query(collection(db, 'items'), where('block_id', '==', me.block_id), where('deleted', '==', false)));
     const batch = writeBatch(db);
+    closePendingRequests(batch, me, reqs);
     for (const it of items.docs.filter((d) => d.data().owner_id === me.id)) {
       batch.update(it.ref, { deleted: true, available: false, photo_id: null, updated_at: serverTimestamp() });
       if (it.data().photo_id) batch.delete(ref('photos', it.data().photo_id));
@@ -604,6 +613,9 @@ export function createBackend(app, { today = sgToday } = {}) {
       const who = TRANSITIONS[r.status]?.[b.status];
       if (!who) fail(409, `Can't change a ${r.status} request to ${b.status}`);
       if (who !== 'either' && who !== role) fail(403, `Only the ${who} can mark this ${b.status}`);
+      if (b.status === 'approved' && !(await get(ref('users', r.borrower_id)))?.exists()) {
+        fail(409, 'This neighbour has left BlockShare, so the request can no longer be approved');
+      }
       const batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
       if (role === 'lender') {
