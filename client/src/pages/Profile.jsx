@@ -80,7 +80,7 @@ export default function Profile() {
       </Section>
 
       <Section title="Danger zone" defaultOpen={false}>
-        <p className="muted">Deleting your account removes your profile and listings. Past loans, messages and ratings stay in your neighbours' history under "Former resident". You'll need to finish or cancel active loans first.</p>
+        <p className="muted">Deleting your account removes your profile, listings and the messages you sent. Past loans and ratings stay in your neighbours' history under "Former resident". You'll need to finish or cancel active loans first.</p>
         <label className="field"><span>Confirm with your password</span>
           <input type="password" autoComplete="current-password" value={delPw} onChange={(e) => setDelPw(e.target.value)} />
         </label>

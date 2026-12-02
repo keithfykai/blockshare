@@ -195,8 +195,17 @@ service cloud.firestore {
         allow update: if signedIn() && resource.data.sender_id == uid()
           && isParticipant(get(requestPath(reqId)).data)
           && onlyChanged(['body']) && isStr(request.resource.data.body, 1, 1000);
-        allow delete: if signedIn() && resource.data.sender_id == uid()
-          && isParticipant(get(requestPath(reqId)).data);
+        // Normally only the sender may delete a message. A participant may delete ANY message of
+        // the request when the request itself is deleted in the same batch (get() sees the state
+        // before the write, existsAfter() the state after), so no thread is left orphaned and
+        // unreachable. The request's own delete rule still decides whether that is allowed.
+        // Limits: the batch must hold the request delete, so a thread is wiped in one batch of
+        // at most 500 writes. Every message delete reads the same request doc; Firebase may cache
+        // repeated get/exists calls on one doc, which keeps us under the rules doc-access limit
+        // (10 per single-doc op, 20 per batch/transaction). Verified in the emulator with a
+        // 27-message thread (see test/backend.test.js).
+        allow delete: if signedIn() && isParticipant(get(requestPath(reqId)).data)
+          && (resource.data.sender_id == uid() || !existsAfter(requestPath(reqId)));
       }
     }
 
