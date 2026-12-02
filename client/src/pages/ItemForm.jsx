@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { navigate, useApp } from '../App.jsx';
+import { navigate, useApp } from '../appContext.js';
 import { ErrorNote, Loading } from '../ui.jsx';
 
 const BLANK = { title: '', description: '', category: 'tools', condition: 'good', max_days: 3, available: true };

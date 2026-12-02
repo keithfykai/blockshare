@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { Avatar, Empty, ErrorNote, fmtRange, ItemThumb, Loading, Section, StatusBadge } from '../ui.jsx';
+import { fmtRange } from '../format.js';
+import { Avatar, Empty, ErrorNote, ItemThumb, Loading, Section, StatusBadge } from '../ui.jsx';
 
 function tabFromHash() {
   return window.location.hash.includes('tab=borrowing') ? 'borrowing' : 'lending';

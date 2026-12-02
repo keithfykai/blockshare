@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { useApp } from '../App.jsx';
-import { Avatar, Empty, ErrorNote, fmtTime, ItemCard, Loading, Section, Stars } from '../ui.jsx';
+import { useApp } from '../appContext.js';
+import { fmtTime } from '../format.js';
+import { Avatar, Empty, ErrorNote, ItemCard, Loading, Section, Stars } from '../ui.jsx';
 
 export default function UserProfile({ id }) {
   const { me } = useApp();

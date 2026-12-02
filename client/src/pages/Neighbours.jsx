@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { useApp } from '../App.jsx';
+import { useApp } from '../appContext.js';
 import { MAX_BLOCK_MEMBERS } from '../shared.js';
 import { Avatar, ErrorNote, Loading, Stars } from '../ui.jsx';
 

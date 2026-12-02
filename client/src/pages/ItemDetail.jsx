@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { navigate, useApp } from '../App.jsx';
+import { navigate, useApp } from '../appContext.js';
 import { addDays, sgToday } from '../shared.js';
-import { Avatar, ErrorNote, fmtRange, ItemThumb, Loading, Section, Stars, StatusBadge } from '../ui.jsx';
+import { fmtRange } from '../format.js';
+import { Avatar, ErrorNote, ItemThumb, Loading, Section, Stars, StatusBadge } from '../ui.jsx';
 
 export default function ItemDetail({ id }) {
   const { me, meta, catOf, notify } = useApp();

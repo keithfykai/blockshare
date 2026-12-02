@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { useApp } from '../App.jsx';
+import { useApp } from '../appContext.js';
 import { Empty, ErrorNote, ItemCard, Loading, Section } from '../ui.jsx';
 
 export default function Browse() {

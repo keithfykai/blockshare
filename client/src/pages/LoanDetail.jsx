@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { navigate, useApp } from '../App.jsx';
-import { Avatar, ErrorNote, fmtDate, fmtRange, fmtTime, ItemThumb, Loading, Section, StarPicker, StatusBadge } from '../ui.jsx';
+import { navigate, useApp } from '../appContext.js';
+import { fmtRange, fmtTime } from '../format.js';
+import { Avatar, ErrorNote, ItemThumb, Loading, Section, StarPicker, StatusBadge } from '../ui.jsx';
 
 const STEPS = ['pending', 'approved', 'borrowed', 'returned'];
 
