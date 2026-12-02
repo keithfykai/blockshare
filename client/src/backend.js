@@ -607,6 +607,9 @@ export function createBackend(app, { today = sgToday } = {}) {
       const batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
       if (role === 'lender') {
+        // A borrower can't write the item, so a loan they cancelled may still sit in item.bookings.
+        // Rebuild from the actual requests first, or that stale booking blocks this approval.
+        await syncBookings(me);
         const itemSnap = await getDoc(ref('items', r.item_id));
         const item = itemSnap.data();
         if (b.status === 'approved') assertNoOverlap(item, r.start_date, r.end_date, r.id);
