@@ -611,6 +611,13 @@ export function createBackend(app, { today = sgToday } = {}) {
         const item = itemSnap.data();
         if (b.status === 'approved') assertNoOverlap(item, r.start_date, r.end_date, r.id);
         if (!item.deleted) batch.update(itemSnap.ref, { bookings: bookingsWith(item, r, b.status), updated_at: serverTimestamp() });
+      } else if (r.status === 'approved' && b.status === 'cancelled') {
+        // free the dates now; the rules let a borrower drop only their own booking entry
+        const itemSnap = await getDoc(ref('items', r.item_id));
+        const item = itemSnap.data();
+        if (item && !item.deleted && (item.bookings ?? []).some((x) => x.request_id === r.id)) {
+          batch.update(itemSnap.ref, { bookings: bookingsWith(item, r, b.status), updated_at: serverTimestamp() });
+        }
       }
       await batch.commit();
     }

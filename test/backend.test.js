@@ -400,3 +400,49 @@ test('sgToday uses Singapore time (UTC+8), not UTC', () => {
   assert.equal(sgToday(new Date('2026-06-14T17:00:00Z')), '2026-06-15');
   assert.equal(sgToday(new Date('2026-06-14T15:59:00Z')), '2026-06-14');
 });
+
+describe('borrower cancels an approved loan (issue #5)', () => {
+  test('the dates free up for everyone straight away', async () => {
+    const a = await as('aisha');
+    const ben = await as('ben');
+    const dates = { item_id: 'projector', start_date: addDays(TODAY, 1), end_date: addDays(TODAY, 2) };
+    await rejects(ben.call('POST', '/api/requests', dates), 409);
+    assert.equal((await a.call('PATCH', '/api/requests/projector', { status: 'cancelled' })).status, 'cancelled');
+    assert.deepEqual((await getDoc(doc(a.db, 'items/projector'))).data().bookings, []);
+    const r = await ben.call('POST', '/api/requests', dates);
+    assert.equal(r.status, 'pending');
+  });
+
+  test('rules: a borrower may only drop their own booking, and only when cancelling it', async () => {
+    const a = await as('aisha');
+    const ben = await as('ben');
+    const priya = await as('priya');
+    // give the projector a second booking (Ben's, approved by Priya)
+    const other = await ben.call('POST', '/api/requests', { item_id: 'projector', start_date: TODAY, end_date: TODAY });
+    await priya.call('PATCH', `/api/requests/${other.id}`, { status: 'approved' });
+    const item = doc(a.db, 'items/projector');
+    const bookings = (await getDoc(item)).data().bookings;
+    assert.equal(bookings.length, 2);
+    const mine = bookings.find((x) => x.request_id === 'projector');
+    const bens = bookings.find((x) => x.request_id === other.id);
+    const attempt = (fields, withCancel = true) => {
+      const batch = writeBatch(a.db);
+      if (withCancel) batch.update(doc(a.db, 'requests/projector'), { status: 'cancelled', updated_at: serverTimestamp() });
+      batch.update(item, { updated_at: serverTimestamp(), ...fields });
+      return batch.commit();
+    };
+    await denied(attempt({ bookings: [mine] })); // someone else's entry
+    await denied(attempt({ bookings: [] })); // both entries
+    await denied(attempt({ bookings: [bens, { ...mine, start_date: addDays(TODAY, 5) }] })); // edit, not removal
+    await denied(attempt({ bookings: [bens, { request_id: 'x', start_date: TODAY, end_date: TODAY, status: 'approved' }] })); // add
+    await denied(attempt({ bookings: [bens], title: 'Mine now' })); // other fields
+    await denied(attempt({ bookings: [bens] }, false)); // loan not actually cancelled
+    // Ben can't drop Aisha's entry while cancelling his own loan
+    const bb = writeBatch(ben.db);
+    bb.update(doc(ben.db, `requests/${other.id}`), { status: 'cancelled', updated_at: serverTimestamp() });
+    bb.update(doc(ben.db, 'items/projector'), { bookings: [bens], updated_at: serverTimestamp() });
+    await denied(bb.commit());
+    await attempt({ bookings: [bens] }); // the honest one is allowed
+    assert.deepEqual((await getDoc(item)).data().bookings, [bens]);
+  });
+});
