@@ -27,11 +27,13 @@ service cloud.firestore {
     function onlyChanged(keys) { return changed().hasOnly(keys); }
     function unchanged(keys) { return !changed().hasAny(keys); }
 
-    // Start is today or later in Singapore time (UTC+8); length within the item's limit.
+    // Date d is today or later in Singapore time (UTC+8).
+    function notPast(d) { return toTs(d) > request.time + duration.value(8, 'h') - duration.value(1, 'd'); }
+    // Start is today or later in Singapore time; length within the item's limit.
     function validDates(s, e, maxDays) {
       return isDate(s) && isDate(e)
         && toTs(e) >= toTs(s)
-        && toTs(s) > request.time + duration.value(8, 'h') - duration.value(1, 'd')
+        && notPast(s)
         && toTs(e) - toTs(s) <= duration.value(maxDays - 1, 'd');
     }
 
@@ -157,8 +159,11 @@ service cloud.firestore {
       let from = resource.data.status;
       let to = request.resource.data.status;
       return resource.data.lender_id == uid() && onlyChanged(['status', 'updated_at']) && (
-        (from == 'pending' && to in ['approved', 'declined'])
-        || (from == 'approved' && to in ['borrowed', 'cancelled'])
+        (from == 'pending' && to == 'declined')
+        || (from == 'pending' && to == 'approved' && notPast(resource.data.start_date))
+        || (from == 'approved' && to == 'cancelled')
+        // handed over only once the start date has arrived (Singapore time)
+        || (from == 'approved' && to == 'borrowed' && toTs(resource.data.start_date) <= request.time + duration.value(8, 'h'))
         || (from == 'borrowed' && to == 'returned'));
     }
     function borrowerCancel() {

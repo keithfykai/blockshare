@@ -83,7 +83,7 @@ export default function App() {
   useEffect(() => {
     if (!me) return;
     api.get('/api/requests').then((rs) =>
-      setBadge(rs.filter((r) => (r.role === 'lender' && r.status === 'pending') || r.overdue).length),
+      setBadge(rs.filter((r) => (r.role === 'lender' && r.status === 'pending' && !r.expired) || r.overdue).length),
     ).catch(() => {});
   }, [me, route]);
 

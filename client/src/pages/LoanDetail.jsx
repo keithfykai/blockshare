@@ -49,10 +49,13 @@ export default function LoanDetail({ id }) {
 
   const actions = [];
   if (lender && r.status === 'pending') {
-    actions.push(<button key="a" className="btn btn-primary" disabled={busy} onClick={() => setStatus('approved')}>✅ Approve</button>);
+    if (!r.expired) actions.push(<button key="a" className="btn btn-primary" disabled={busy} onClick={() => setStatus('approved')}>✅ Approve</button>);
     actions.push(<button key="d" className="btn btn-danger-ghost" disabled={busy} onClick={() => setStatus('declined', 'Decline this request?')}>Decline</button>);
   }
-  if (lender && r.status === 'approved') actions.push(<button key="b" className="btn btn-primary" disabled={busy} onClick={() => setStatus('borrowed')}>🤝 Mark as handed over</button>);
+  if (lender && r.status === 'approved') {
+    const early = r.start_date > meta.today; // can't hand over before the loan starts
+    actions.push(<button key="b" className="btn btn-primary" disabled={busy || early} title={early ? 'You can mark it handed over once the loan starts' : undefined} onClick={() => setStatus('borrowed')}>🤝 Mark as handed over</button>);
+  }
   if (lender && r.status === 'borrowed') actions.push(<button key="r" className="btn btn-primary" disabled={busy} onClick={() => setStatus('returned', 'Confirm you have the item back?')}>📦 Mark as returned</button>);
   if ((!lender && r.status === 'pending') || r.status === 'approved') {
     actions.push(<button key="c" className="btn btn-danger-ghost" disabled={busy} onClick={() => setStatus('cancelled', 'Cancel this loan?')}>Cancel {r.status === 'pending' ? 'request' : 'loan'}</button>);
@@ -68,13 +71,14 @@ export default function LoanDetail({ id }) {
       <div className="card loan-head">
         {r.item_deleted ? <ItemThumb item={r} className="thumb-md" /> : <a href={`#/item/${r.item_id}`}><ItemThumb item={r} className="thumb-md" /></a>}
         <div className="grow">
-          <div className="loan-top"><h1>{r.item_title}</h1> <StatusBadge status={r.status} overdue={r.overdue} />
+          <div className="loan-top"><h1>{r.item_title}</h1> <StatusBadge status={r.status} overdue={r.overdue} expired={r.expired} />
             {r.item_deleted && <span className="badge badge-gray" title="The owner has removed this listing. The loan history and ratings are kept.">Listing removed</span>}</div>
           <p className="muted">
             {lender ? 'Lending to' : 'Borrowing from'} <a href={`#/user/${other.id}`}>{other.name}</a> {other.unit}
           </p>
           <p><strong>{fmtRange(r.start_date, r.end_date)}</strong>
             {r.overdue && <span className="text-red"> · {-r.days_left} day(s) overdue</span>}
+            {r.expired && <span className="muted"> · {lender ? 'These dates have passed. Ask the borrower to pick new dates.' : 'These dates have passed. Pick new dates below.'}</span>}
             {r.status === 'borrowed' && !r.overdue && <span className="muted"> · due in {r.days_left} day(s)</span>}
           </p>
         </div>
@@ -113,7 +117,7 @@ function EditDates({ r, today, onSaved }) {
     try { onSaved(await api.patch(`/api/requests/${r.id}`, f)); } catch (err) { setError(err.message); }
   }
   return (
-    <Section title="Change dates" defaultOpen={false}>
+    <Section title="Change dates" defaultOpen={!!r.expired}>
       <form onSubmit={save}>
         <div className="row-2">
           <label className="field"><span>From</span><input type="date" min={today} value={f.start_date} onChange={(e) => setF({ ...f, start_date: e.target.value })} /></label>
