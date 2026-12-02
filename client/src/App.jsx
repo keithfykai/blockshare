@@ -61,6 +61,7 @@ export default function App() {
   const [meta, setMeta] = useState({ categories: [], conditions: [] });
   const [toast, setToast] = useState(null);
   const [badge, setBadge] = useState(0);
+  const [slow, setSlow] = useState(false);
   const route = useHashRoute();
 
   const notify = useCallback((msg, kind = 'ok') => {
@@ -73,8 +74,9 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
+    const t = setTimeout(() => setSlow(true), 3000); // free hosting sleeps when idle
+    api.get('/api/me').then(setMe).catch(() => setMe(null)).finally(() => clearTimeout(t));
     api.get('/api/meta').then(setMeta).catch(() => {});
-    api.get('/api/me').then(setMe).catch(() => setMe(null));
   }, []);
 
   // Count of loans needing my attention (incoming pending + overdue), refreshed on navigation.
@@ -85,7 +87,16 @@ export default function App() {
     ).catch(() => {});
   }, [me, route]);
 
-  if (me === undefined) return <div className="boot">Loading BlockShare…</div>;
+  if (me === undefined) {
+    return (
+      <div className="boot">
+        <div className="center">
+          <span className="spinner" /> Loading BlockShare…
+          {slow && <p className="muted small">Waking up the server. This can take up to a minute after it has been idle.</p>}
+        </div>
+      </div>
+    );
+  }
   const ctx = { me, setMe, meta, notify, catOf: (id) => meta.categories.find((c) => c.id === id) ?? { label: id, icon: '📦' } };
 
   if (!me) {

@@ -103,7 +103,7 @@ export default function Auth() {
         <button className="btn btn-primary btn-block" disabled={busy || (mode === 'join' && block?.full)}>
           {busy ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Join block'}
         </button>
-        {mode === 'login' && import.meta.env.DEV && (
+        {mode === 'login' && (import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO === '1') && (
           <p className="muted small center">Demo: <code>aisha@blockshare.test</code> / <code>neighbour123</code></p>
         )}
       </form>

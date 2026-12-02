@@ -50,6 +50,9 @@ Environment variables (all optional):
 - `PORT`: Vite port in dev, or the single server's port when `NODE_ENV=production`.
 - `DB_PATH` and `UPLOADS_DIR`: where data is stored.
 - `SEED=0`: skips auto-seeding an empty database.
+- `HOST`: the API bind address (`0.0.0.0` on Render).
+- `CORS_ORIGIN`: comma-separated front-end origins allowed to call the API cross-site.
+- Build-time only: `VITE_API_BASE` (the API URL for a front end hosted elsewhere), `VITE_BASE` (the path prefix, e.g. `/blockshare/`) and `VITE_SHOW_DEMO=1`.
 
 There are no secrets to configure.
 
@@ -87,8 +90,30 @@ Error codes:
 
 Auth: `POST /api/auth/login`, `POST /api/auth/logout`.
 
+## Deployment: GitHub Pages + Render
+
+GitHub Pages only serves static files, so the app is split in two:
+
+- **Front end:** https://keithfykai.github.io/blockshare/, built by `.github/workflows/pages.yml` on every push to `main`.
+- **API + SQLite:** a Render web service defined in `render.yaml`.
+
+Because the front end and API are on different sites, the browser sends the login token as an `Authorization: Bearer` header. Cookies would be blocked cross-site by Safari and others. The API only accepts cross-site calls from the origins listed in `CORS_ORIGIN`.
+
+One-time setup:
+
+1. In Render, choose **New → Blueprint**, pick this repo, and apply. Note the service URL, e.g. `https://blockshare-api.onrender.com`.
+2. In GitHub, go to **Settings → Secrets and variables → Actions → Variables** and set `API_BASE_URL` to that URL. It isn't secret.
+3. Re-run the **Deploy front end to GitHub Pages** workflow, or push to `main`.
+
+Limits of Render's free plan:
+
+- The service sleeps after about 15 idle minutes, so the first request can take up to a minute. The app shows a "waking up" message while it waits.
+- The disk is not persistent, so the database and uploaded photos reset to the demo seed whenever the service restarts or redeploys.
+- To keep real data, move to a paid instance and attach a disk. Then set `DB_PATH` and `UPLOADS_DIR` to paths on that disk, and `SEED=0` if you don't want demo data.
+
+The deployed site shows the demo login, and anyone can sign in as the seed users. Treat it as a demo until seeding is turned off.
+
 ## Notes
 
 - Data lives in `data/` and `uploads/`. Both are git-ignored.
 - Message threads refresh by polling every 8 seconds while open. There are no websockets.
-- No deployment is set up yet. Because SQLite needs a persistent disk, a host with a volume would work, e.g. Render with a disk or Fly.io with a volume.

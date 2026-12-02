@@ -10,16 +10,34 @@ import {
 } from './util.js';
 
 const COOKIE = 'bs_session';
+const SESSION_DAYS = 30;
 export const MAX_BLOCK_MEMBERS = 10; // each block (postal code) holds at most 10 residents
 
 /**
  * Build the Express app. Does not listen, so tests can mount it with supertest.
- * @param {{ db: import('node:sqlite').DatabaseSync, uploadsDir: string, today?: () => string }} opts
+ * @param {{ db: import('node:sqlite').DatabaseSync, uploadsDir: string, today?: () => string, corsOrigins?: string[] }} opts
+ *   corsOrigins: front-end origins allowed to call the API from another site (e.g. GitHub Pages).
  */
-export function createApp({ db, uploadsDir, today = sgToday }) {
+export function createApp({ db, uploadsDir, today = sgToday, corsOrigins = [] }) {
   fs.mkdirSync(uploadsDir, { recursive: true });
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // CORS for a front end hosted elsewhere. Auth then uses the Bearer token, not cookies,
+  // because browsers (notably Safari) block cross-site cookies.
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && corsOrigins.includes(origin)) {
+      res.set('Access-Control-Allow-Origin', origin);
+      res.set('Vary', 'Origin');
+      res.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.set('Access-Control-Max-Age', '600');
+      if (req.method === 'OPTIONS') return res.status(204).end();
+    }
+    next();
+  });
   app.use(express.json({ limit: '100kb' }));
   app.use('/uploads', express.static(uploadsDir, { maxAge: '1d' }));
 
@@ -58,15 +76,19 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
     q('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, userId);
     res.cookie(COOKIE, token, {
       httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production',
-      maxAge: 30 * 24 * 3600 * 1000, path: '/',
+      maxAge: SESSION_DAYS * 24 * 3600 * 1000, path: '/',
     });
+    return token;
   }
 
+  // Session token from the same-origin cookie, or an `Authorization: Bearer` header (cross-origin front end).
   app.use((req, _res, next) => {
-    const token = parseCookies(req.headers.cookie)[COOKIE];
+    const bearer = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
+    const token = bearer ?? parseCookies(req.headers.cookie)[COOKIE];
     if (token) {
       req.user = q(`SELECT u.id, u.block_id, u.name, u.email, u.unit, u.bio, u.created_at
-                    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`).get(token);
+                    FROM sessions s JOIN users u ON u.id = s.user_id
+                    WHERE s.token = ? AND s.created_at > datetime('now', '-${SESSION_DAYS} days')`).get(token);
       req.sessionToken = token;
     }
     next();
@@ -117,8 +139,8 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
         .run(block.id, name, email, hashPassword(password), unit).lastInsertRowid);
       return q('SELECT * FROM users WHERE id = ?').get(id);
     });
-    startSession(res, user.id);
-    res.status(201).json(meView(user));
+    const token = startSession(res, user.id);
+    res.status(201).json({ ...meView(user), token });
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -127,8 +149,8 @@ export function createApp({ db, uploadsDir, today = sgToday }) {
     if (!u || !verifyPassword(String(req.body.password ?? ''), u.password_hash)) {
       throw new HttpError(401, 'Wrong email or password');
     }
-    startSession(res, u.id);
-    res.json(meView(u));
+    const token = startSession(res, u.id);
+    res.json({ ...meView(u), token });
   });
 
   app.post('/api/auth/logout', (req, res) => {

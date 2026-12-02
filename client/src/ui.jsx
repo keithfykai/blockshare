@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useApp } from './App.jsx';
+import { assetUrl } from './api.js';
 
 export function Section({ title, count, defaultOpen = true, children, actions }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -66,7 +67,7 @@ export function StatusBadge({ status, overdue }) {
 
 export function ItemThumb({ item, className = '' }) {
   const { catOf } = useApp();
-  const url = item.photo_url ?? item.item_photo_url;
+  const url = assetUrl(item.photo_url ?? item.item_photo_url);
   const cat = catOf(item.category ?? item.item_category);
   return url ? (
     <img className={`thumb ${className}`} src={url} alt="" loading="lazy" />

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, setToken } from '../api.js';
 import { useApp } from '../App.jsx';
 import { ErrorNote, Loading, Section } from '../ui.jsx';
 import { ProfileHeader, Ratings } from './UserProfile.jsx';
@@ -30,7 +30,8 @@ export default function Profile() {
     } catch (err) { setPwError(err.message); }
   }
   async function logout() {
-    await api.post('/api/auth/logout');
+    await api.post('/api/auth/logout').catch(() => {});
+    setToken(null);
     window.location.hash = '/';
     setMe(null);
   }
@@ -38,6 +39,7 @@ export default function Profile() {
     if (!confirm('Delete your account, listings, loan history and messages? This cannot be undone.')) return;
     try {
       await api.del('/api/me');
+      setToken(null);
       window.location.hash = '/';
       setMe(null);
     } catch (err) { setDelError(err.message); }

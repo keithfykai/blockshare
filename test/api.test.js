@@ -385,6 +385,34 @@ describe('ratings CRUD', () => {
   });
 });
 
+describe('cross-origin front end (GitHub Pages)', () => {
+  test('Bearer token from login authenticates without cookies', async () => {
+    const login = await request(app).post('/api/auth/login').send({ email: 'aisha@blockshare.test', password: SEED_PASSWORD }).expect(200);
+    assert.match(login.body.token, /^[a-f0-9]{64}$/);
+    const me = await request(app).get('/api/me').set('Authorization', `Bearer ${login.body.token}`).expect(200);
+    assert.equal(me.body.email, 'aisha@blockshare.test');
+    assert.ok(!('token' in me.body));
+    await request(app).post('/api/auth/logout').set('Authorization', `Bearer ${login.body.token}`).expect(204);
+    await request(app).get('/api/me').set('Authorization', `Bearer ${login.body.token}`).expect(401);
+  });
+
+  test('CORS headers only for configured origins; preflight answered', async () => {
+    const corsApp = createApp({ db, uploadsDir, today: () => TODAY, corsOrigins: ['https://keithfykai.github.io'] });
+    const ok = await request(corsApp).options('/api/items').set('Origin', 'https://keithfykai.github.io')
+      .set('Access-Control-Request-Method', 'POST').set('Access-Control-Request-Headers', 'authorization').expect(204);
+    assert.equal(ok.headers['access-control-allow-origin'], 'https://keithfykai.github.io');
+    assert.match(ok.headers['access-control-allow-headers'], /Authorization/);
+    const bad = await request(corsApp).get('/api/meta').set('Origin', 'https://evil.example').expect(200);
+    assert.equal(bad.headers['access-control-allow-origin'], undefined);
+  });
+
+  test('sessions older than 30 days are rejected', async () => {
+    const login = await request(app).post('/api/auth/login').send({ email: 'aisha@blockshare.test', password: SEED_PASSWORD }).expect(200);
+    db.prepare("UPDATE sessions SET created_at = datetime('now', '-31 days') WHERE token = ?").run(login.body.token);
+    await request(app).get('/api/me').set('Authorization', `Bearer ${login.body.token}`).expect(401);
+  });
+});
+
 test('unknown API routes return JSON 404', async () => {
   const res = await request(app).get('/api/nope').expect(404);
   assert.equal(res.body.error, 'Not found');
