@@ -1,23 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { api } from '../api.js';
-import { navigate, useApp } from '../App.jsx';
+import { navigate, useApp } from '../appContext.js';
 import { addDays, sgToday } from '../shared.js';
-import { Avatar, ErrorNote, fmtRange, ItemThumb, Loading, Section, Stars, StatusBadge } from '../ui.jsx';
+import { fmtRange } from '../format.js';
+import { Avatar, ErrorNote, ItemThumb, Loader, Section, Stars, StatusBadge } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 export default function ItemDetail({ id }) {
+  const load = useLoad(`/api/items/${id}`);
+  return <Loader load={load}>{(item) => <ItemView item={item} />}</Loader>;
+}
+
+function ItemView({ item }) {
   const { me, meta, catOf, notify } = useApp();
-  const [item, setItem] = useState(null);
   const [error, setError] = useState('');
   const today = meta.today || sgToday();
   const [form, setForm] = useState({ start_date: today, end_date: addDays(today, 1), note: '' });
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api.get(`/api/items/${id}`).then(setItem).catch((e) => setError(e.message));
-  }, [id]);
-
-  if (error && !item) return <ErrorNote error={error} />;
-  if (!item) return <Loading />;
   const mine = item.owner_id === me.id;
   const cat = catOf(item.category);
   const lastEnd = addDays(form.start_date, item.max_days - 1);
@@ -39,6 +39,7 @@ export default function ItemDetail({ id }) {
 
   async function remove() {
     if (!confirm(`Delete "${item.title}"? This can't be undone.`)) return;
+    setError('');
     try {
       await api.del(`/api/items/${item.id}`);
       notify('Listing deleted');

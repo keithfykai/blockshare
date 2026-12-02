@@ -1,28 +1,37 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { navigate, useApp } from '../App.jsx';
-import { ErrorNote, Loading } from '../ui.jsx';
+import { navigate, useApp } from '../appContext.js';
+import { ErrorNote, Loader } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 const BLANK = { title: '', description: '', category: 'tools', condition: 'good', max_days: 3, available: true };
 
 export default function ItemForm({ id }) {
-  const { meta, notify, me } = useApp();
-  const [form, setForm] = useState(id ? null : BLANK);
-  const [existingPhoto, setExistingPhoto] = useState(null);
+  const { me } = useApp();
+  const load = useLoad(id ? `/api/items/${id}` : null);
+  const notMine = Boolean(id && load.data && load.data.owner_id !== me.id);
+  useEffect(() => { if (notMine) navigate(`/item/${id}`); }, [notMine, id]);
+
+  if (!id) return <ItemFormBody initial={BLANK} />;
+  if (notMine) return null;
+  return (
+    <Loader load={load}>
+      {(it) => (
+        <ItemFormBody id={id} existingPhoto={it.photo_url}
+          initial={{ title: it.title, description: it.description, category: it.category, condition: it.condition, max_days: it.max_days, available: it.available }} />
+      )}
+    </Loader>
+  );
+}
+
+function ItemFormBody({ id, initial, existingPhoto = null }) {
+  const { meta, notify } = useApp();
+  const [form, setForm] = useState(initial);
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!id) return;
-    api.get(`/api/items/${id}`).then((it) => {
-      if (it.owner_id !== me.id) { navigate(`/item/${id}`); return; }
-      setForm({ title: it.title, description: it.description, category: it.category, condition: it.condition, max_days: it.max_days, available: it.available });
-      setExistingPhoto(it.photo_url);
-    }).catch((e) => setError(e.message));
-  }, [id, me.id]);
 
   useEffect(() => {
     if (!file) { setPreview(null); return; }
@@ -31,7 +40,6 @@ export default function ItemForm({ id }) {
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  if (!form) return error ? <ErrorNote error={error} /> : <Loading />;
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
 
   function pickFile(e) {

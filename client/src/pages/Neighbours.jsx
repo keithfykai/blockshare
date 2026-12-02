@@ -1,15 +1,15 @@
-import { useEffect, useState } from 'react';
-import { api } from '../api.js';
-import { useApp } from '../App.jsx';
+import { useApp } from '../appContext.js';
 import { MAX_BLOCK_MEMBERS } from '../shared.js';
-import { Avatar, ErrorNote, Loading, Stars } from '../ui.jsx';
+import { Avatar, Loader, Stars } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 export default function Neighbours() {
+  const load = useLoad('/api/users');
+  return <Loader load={load}>{(users) => <NeighbourList users={users} />}</Loader>;
+}
+
+function NeighbourList({ users }) {
   const { me, meta } = useApp();
-  const [users, setUsers] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => { api.get('/api/users').then(setUsers).catch((e) => setError(e.message)); }, []);
-  if (!users) return error ? <ErrorNote error={error} /> : <Loading />;
   const max = meta.max_block_members ?? MAX_BLOCK_MEMBERS;
 
   return (

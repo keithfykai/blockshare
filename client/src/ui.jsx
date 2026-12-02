@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from './App.jsx';
+import { useApp } from './appContext.js';
 
 export function Section({ title, count, defaultOpen = true, children, actions }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -107,21 +107,27 @@ export function Loading() {
   return <div className="loading"><span className="spinner" /> Loading…</div>;
 }
 
-export function ErrorNote({ error }) {
+export function ErrorNote({ error, onRetry }) {
   if (!error) return null;
-  return <div className="alert alert-error">{error}</div>;
+  return (
+    <div className="alert alert-error">
+      {error}
+      {onRetry && <> <button type="button" className="btn btn-sm btn-ghost" onClick={onRetry}>Retry</button></>}
+    </div>
+  );
 }
 
-export function fmtDate(iso) {
-  if (!iso) return '';
-  return new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString('en-SG', { day: 'numeric', month: 'short' });
-}
-
-export function fmtRange(a, b) {
-  return a === b ? fmtDate(a) : `${fmtDate(a)} – ${fmtDate(b)}`;
-}
-
-export function fmtTime(sqlTs) {
-  const d = new Date(`${sqlTs.replace(' ', 'T')}Z`);
-  return d.toLocaleString('en-SG', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+// Renders the state of a useLoad() result: a spinner until the first data arrives,
+// the error with a Retry button if loading failed, otherwise the children. `children`
+// may be a function of the data. If a reload fails after data was shown, the error
+// is shown above the (previous) data.
+export function Loader({ load, children }) {
+  const { data, error, reload } = load;
+  if (data == null) return error ? <ErrorNote error={error} onRetry={reload} /> : <Loading />;
+  return (
+    <>
+      <ErrorNote error={error} onRetry={reload} />
+      {typeof children === 'function' ? children(data) : children}
+    </>
+  );
 }

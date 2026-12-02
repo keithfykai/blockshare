@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { useApp } from '../App.jsx';
+import { useApp } from '../appContext.js';
 import { ErrorNote } from '../ui.jsx';
 
 export default function Auth() {

@@ -1,19 +1,19 @@
-import { useEffect, useState } from 'react';
-import { api } from '../api.js';
-import { Avatar, Empty, ErrorNote, fmtRange, ItemThumb, Loading, Section, StatusBadge } from '../ui.jsx';
+import { useState } from 'react';
+import { fmtRange } from '../format.js';
+import { Avatar, Empty, ItemThumb, Loader, Section, StatusBadge } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 function tabFromHash() {
   return window.location.hash.includes('tab=borrowing') ? 'borrowing' : 'lending';
 }
 
 export default function Loans() {
-  const [all, setAll] = useState(null);
+  const load = useLoad('/api/requests');
+  return <Loader load={load}>{(all) => <LoanTabs all={all} />}</Loader>;
+}
+
+function LoanTabs({ all }) {
   const [tab, setTab] = useState(tabFromHash);
-  const [error, setError] = useState('');
-
-  useEffect(() => { api.get('/api/requests').then(setAll).catch((e) => setError(e.message)); }, []);
-  if (!all) return error ? <ErrorNote error={error} /> : <Loading />;
-
   const lending = all.filter((r) => r.role === 'lender');
   const borrowing = all.filter((r) => r.role === 'borrower');
   const list = tab === 'lending' ? lending : borrowing;

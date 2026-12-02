@@ -1,30 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { navigate, useApp } from '../App.jsx';
-import { Avatar, ErrorNote, fmtDate, fmtRange, fmtTime, ItemThumb, Loading, Section, StarPicker, StatusBadge } from '../ui.jsx';
+import { navigate, useApp } from '../appContext.js';
+import { fmtRange, fmtTime } from '../format.js';
+import { Avatar, ErrorNote, ItemThumb, Loader, Section, StarPicker, StatusBadge } from '../ui.jsx';
+import { useLoad } from '../useLoad.js';
 
 const STEPS = ['pending', 'approved', 'borrowed', 'returned'];
 
 export default function LoanDetail({ id }) {
+  const load = useLoad(`/api/requests/${id}`);
+  const messages = useLoad(`/api/requests/${id}/messages`); // fetched in parallel with the loan
+  return <Loader load={load}>{(r) => <Loan r={r} setR={load.setData} reload={load.reload} messages={messages} />}</Loader>;
+}
+
+function Loan({ r, setR, reload, messages }) {
   const { me, notify, meta } = useApp();
-  const [r, setR] = useState(null);
-  const [msgs, setMsgs] = useState([]);
+  const { reload: reloadMessages } = messages;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => Promise.all([
-    api.get(`/api/requests/${id}`).then(setR),
-    api.get(`/api/requests/${id}/messages`).then(setMsgs),
-  ]).catch((e) => setError(e.message)), [id]);
-
-  useEffect(() => { load(); }, [load]);
   // light polling for new messages while the page is open
   useEffect(() => {
-    const t = setInterval(() => { if (!document.hidden) api.get(`/api/requests/${id}/messages`).then(setMsgs).catch(() => {}); }, 8000);
+    const t = setInterval(() => { if (!document.hidden) reloadMessages(); }, 8000);
     return () => clearInterval(t);
-  }, [id]);
+  }, [reloadMessages]);
 
-  if (!r) return error ? <ErrorNote error={error} /> : <Loading />;
   const lender = r.role === 'lender';
   const other = lender ? { id: r.borrower_id, name: r.borrower_name, unit: r.borrower_unit } : { id: r.lender_id, name: r.lender_name, unit: r.lender_unit };
 
@@ -99,10 +99,12 @@ export default function LoanDetail({ id }) {
 
       {!lender && r.status === 'pending' && <EditDates r={r} today={meta.today} onSaved={(nr) => { setR(nr); notify('Dates updated'); }} />}
 
-      {r.status === 'returned' && <RatingBox r={r} otherName={other.name} onChange={load} />}
+      {r.status === 'returned' && <RatingBox r={r} otherName={other.name} onChange={reload} />}
 
-      <Section title="Messages" count={msgs.length}>
-        <Chat r={r} me={me} msgs={msgs} setMsgs={setMsgs} />
+      <Section title="Messages" count={messages.data?.length}>
+        <Loader load={messages}>
+          {(msgs) => <Chat r={r} me={me} msgs={msgs} setMsgs={messages.setData} refresh={reloadMessages} />}
+        </Loader>
       </Section>
     </>
   );
@@ -204,7 +206,7 @@ function RatingBox({ r, otherName, onChange }) {
   );
 }
 
-function Chat({ r, me, msgs, setMsgs }) {
+function Chat({ r, me, msgs, setMsgs, refresh }) {
   const [text, setText] = useState('');
   const [error, setError] = useState('');
   const end = useRef(null);
@@ -215,15 +217,22 @@ function Chat({ r, me, msgs, setMsgs }) {
     if (!text.trim()) return;
     try {
       const m = await api.post(`/api/requests/${r.id}/messages`, { body: text });
-      setMsgs([...msgs, m]);
+      // Functional updates so a poll that landed meanwhile isn't overwritten; the refresh
+      // then supersedes any poll still in flight that started before this change.
+      setMsgs((cur) => (cur.some((x) => x.id === m.id) ? cur : [...cur, m]));
       setText('');
       setError('');
+      refresh();
     } catch (err) { setError(err.message); }
   }
   async function remove(m) {
     if (!confirm('Delete this message?')) return;
-    await api.del(`/api/messages/${m.id}`);
-    setMsgs(msgs.filter((x) => x.id !== m.id));
+    setError('');
+    try {
+      await api.del(`/api/messages/${m.id}`);
+      setMsgs((cur) => cur.filter((x) => x.id !== m.id));
+      refresh();
+    } catch (err) { setError(err.message); }
   }
 
   let lastDay = '';

@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
+import { AppContext } from './appContext.js';
 import Auth from './pages/Auth.jsx';
 import Browse from './pages/Browse.jsx';
 import ItemDetail from './pages/ItemDetail.jsx';
@@ -11,19 +12,13 @@ import Neighbours from './pages/Neighbours.jsx';
 import UserProfile from './pages/UserProfile.jsx';
 import Profile from './pages/Profile.jsx';
 
-const Ctx = createContext(null);
-export const useApp = () => useContext(Ctx);
-
-export function navigate(to) {
-  window.location.hash = to;
-}
+const currentRoute = () => window.location.hash.replace(/^#/, '') || '/';
 
 function useHashRoute() {
-  const get = () => window.location.hash.replace(/^#/, '') || '/';
-  const [route, setRoute] = useState(get);
+  const [route, setRoute] = useState(currentRoute);
   useEffect(() => {
     const on = () => {
-      setRoute(get());
+      setRoute(currentRoute());
       window.scrollTo(0, 0);
     };
     window.addEventListener('hashchange', on);
@@ -101,16 +96,16 @@ export default function App() {
 
   if (!me) {
     return (
-      <Ctx.Provider value={ctx}>
+      <AppContext.Provider value={ctx}>
         <Auth />
         <Toast toast={toast} />
-      </Ctx.Provider>
+      </AppContext.Provider>
     );
   }
 
   const [Page, params] = match(route);
   return (
-    <Ctx.Provider value={ctx}>
+    <AppContext.Provider value={ctx}>
       <header className="topbar">
         <div className="topbar-inner">
           <a href="#/" className="brand">
@@ -144,7 +139,7 @@ export default function App() {
         ))}
       </nav>
       <Toast toast={toast} />
-    </Ctx.Provider>
+    </AppContext.Provider>
   );
 }
 
