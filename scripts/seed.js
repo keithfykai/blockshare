@@ -1,17 +1,21 @@
+// Seeds the Firebase emulators with two blocks of demo data (Admin SDK, bypasses rules).
+// Used by `npm run dev` and by the tests. Refuses to touch a real project.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { tx } from './db.js';
-import { hashPassword, sgToday, addDays } from './util.js';
+import { initializeApp, getApps } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import { sgToday, addDays } from '../client/src/shared.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+export const PROJECT_ID = 'demo-blockshare';
 export const SEED_PASSWORD = 'neighbour123'; // test-only password shared by all seed accounts
 
 const BLOCKS = [
   { postal: '560123', name: 'Blk 123 Ang Mo Kio Ave 6' },
   { postal: '310456', name: 'Blk 456 Toa Payoh Lor 1' },
 ];
-
 const USERS = [
   { key: 'aisha', block: 0, name: 'Aisha Rahman', unit: '#05-112', bio: 'Weekend baker and DIY fixer. Happy to lend tools!' },
   { key: 'ben', block: 0, name: 'Ben Tan', unit: '#08-120', bio: 'Camping most long weekends. Ask me about trails.' },
@@ -20,7 +24,6 @@ const USERS = [
   { key: 'meiling', block: 0, name: 'Mei Ling Chua', unit: '#12-126', bio: 'New mum, always looking to swap baby gear.' },
   { key: 'daniel', block: 1, name: 'Daniel Ong', unit: '#02-201', bio: 'Toa Payoh resident.' },
 ];
-
 const ITEMS = [
   { key: 'drill', owner: 'aisha', title: 'Cordless drill + bit set', category: 'tools', condition: 'good', max_days: 3, photo: 'drill.jpg', description: 'Bosch 18V with two batteries and a 30-piece bit set. Great for hanging shelves. Please return charged.' },
   { key: 'ladder', owner: 'aisha', title: '6-step aluminium ladder', category: 'tools', condition: 'like new', max_days: 2, photo: 'ladder.jpg', description: 'Foldable, fits in the lift. Good for changing ceiling lights.' },
@@ -38,8 +41,6 @@ const ITEMS = [
   { key: 'books', owner: 'meiling', title: "Children's picture books (20)", category: 'books', condition: 'good', max_days: 14, photo: null, description: 'English and Chinese picture books for ages 2–5.' },
   { key: 'steamer', owner: 'daniel', title: 'Garment steamer', category: 'cleaning', condition: 'good', max_days: 3, photo: null, description: 'Only visible to Toa Payoh neighbours.' },
 ];
-
-/** Requests relative to today, so there is always one overdue loan and one upcoming. */
 const REQUESTS = (t) => [
   { key: 'overdue', item: 'drill', borrower: 'ben', start: addDays(t, -5), end: addDays(t, -1), status: 'borrowed', note: 'Need it to put up a shelf, thanks!',
     msgs: [['ben', 'Need it to put up a shelf, thanks!'], ['aisha', 'Sure! Pick up from my door any time after 7pm.'], ['aisha', 'Hi Ben, could you return the drill when you can? Need it this weekend.']] },
@@ -60,68 +61,92 @@ const REQUESTS = (t) => [
   { key: 'boardgame', item: 'boardgame', borrower: 'priya', start: addDays(t, 5), end: addDays(t, 8), status: 'pending', note: 'Game night 🙂', msgs: [['priya', 'Game night 🙂']] },
 ];
 
-export function isEmpty(db) {
-  return db.prepare('SELECT COUNT(*) AS n FROM users').get().n === 0;
+function adminApp() {
+  if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST) {
+    throw new Error('Seeding only runs against the Firebase emulators (FIRESTORE_EMULATOR_HOST / FIREBASE_AUTH_EMULATOR_HOST not set).');
+  }
+  return getApps()[0] ?? initializeApp({ projectId: PROJECT_ID });
 }
 
-export function seed(db, uploadsDir, { today = sgToday() } = {}) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-  const pw = hashPassword(SEED_PASSWORD);
-  const ids = { blocks: [], users: {}, items: {}, requests: {} };
-  tx(db, () => {
-    for (const b of BLOCKS) {
-      ids.blocks.push(Number(db.prepare('INSERT INTO blocks (postal_code, name) VALUES (?, ?)').run(b.postal, b.name).lastInsertRowid));
-    }
-    for (const u of USERS) {
-      ids.users[u.key] = Number(db.prepare('INSERT INTO users (block_id, name, email, password_hash, unit, bio) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(ids.blocks[u.block], u.name, `${u.key}@blockshare.test`, pw, u.unit, u.bio).lastInsertRowid);
-    }
-    ITEMS.forEach((it, i) => {
-      const owner = USERS.find((u) => u.key === it.owner);
-      let photo = null;
-      if (it.photo) {
-        photo = `seed-${it.photo}`;
-        fs.copyFileSync(path.join(here, '..', 'seed', 'photos', it.photo), path.join(uploadsDir, photo));
-      }
-      // stagger created_at so "newest first" ordering is stable
-      const created = `${addDays(today, -30 + i)} 09:00:00`;
-      ids.items[it.key] = Number(db.prepare(`INSERT INTO items (owner_id, block_id, title, description, category, condition, max_days, photo, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(ids.users[it.owner], ids.blocks[owner.block], it.title, it.description, it.category, it.condition, it.max_days, photo, created, created).lastInsertRowid);
-    });
-    for (const r of REQUESTS(today)) {
-      const item = ITEMS.find((i) => i.key === r.item);
-      const rid = Number(db.prepare(`INSERT INTO requests (item_id, borrower_id, lender_id, start_date, end_date, note, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(ids.items[r.item], ids.users[r.borrower], ids.users[item.owner], r.start, r.end, r.note, r.status).lastInsertRowid);
-      ids.requests[r.key] = rid;
-      for (const [who, body] of r.msgs) {
-        db.prepare('INSERT INTO messages (request_id, sender_id, body) VALUES (?, ?, ?)').run(rid, ids.users[who], body);
-      }
-      for (const [who, stars, comment] of r.ratings ?? []) {
-        const ratee = who === r.borrower ? ids.users[item.owner] : ids.users[r.borrower];
-        db.prepare('INSERT INTO ratings (request_id, rater_id, ratee_id, stars, comment) VALUES (?, ?, ?, ?, ?)')
-          .run(rid, ids.users[who], ratee, stars, comment);
-      }
-    }
+/** Wipe all emulator data (Firestore documents and Auth accounts). */
+export async function clearEmulators() {
+  adminApp();
+  const fs_ = process.env.FIRESTORE_EMULATOR_HOST;
+  const au = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  await fetch(`http://${fs_}/emulator/v1/projects/${PROJECT_ID}/databases/(default)/documents`, { method: 'DELETE' });
+  await fetch(`http://${au}/emulator/v1/projects/${PROJECT_ID}/accounts`, { method: 'DELETE' });
+}
+
+const at = (date, hour = 9, minute = 0) => Timestamp.fromDate(new Date(`${date}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00+08:00`));
+
+/** Seed demo data relative to `today` (Singapore date). Returns the ids used. */
+export async function seed({ today = sgToday() } = {}) {
+  const app = adminApp();
+  const db = getFirestore(app);
+  const auth = getAuth(app);
+  const batch = db.batch();
+
+  BLOCKS.forEach((b, i) => {
+    const members = USERS.filter((u) => u.block === i).length;
+    batch.set(db.doc(`blocks/${b.postal}`), { postal_code: b.postal, name: b.name, memberCount: members, created_at: at(addDays(today, -60)) });
   });
-  return ids;
+
+  for (const u of USERS) {
+    await auth.createUser({ uid: u.key, email: `${u.key}@blockshare.test`, password: SEED_PASSWORD, displayName: u.name });
+    batch.set(db.doc(`users/${u.key}`), { block_id: BLOCKS[u.block].postal, name: u.name, unit: u.unit, bio: u.bio, created_at: at(addDays(today, -45)) });
+  }
+
+  const reqs = REQUESTS(today);
+  ITEMS.forEach((it, i) => {
+    const owner = USERS.find((u) => u.key === it.owner);
+    let photoId = null;
+    if (it.photo) {
+      photoId = `seed-${it.key}`;
+      const data = fs.readFileSync(path.join(here, '..', 'seed', 'photos', it.photo)).toString('base64');
+      batch.set(db.doc(`photos/${photoId}`), { owner_id: it.owner, block_id: BLOCKS[owner.block].postal, data: `data:image/jpeg;base64,${data}` });
+    }
+    const bookings = reqs
+      .filter((r) => r.item === it.key && ['approved', 'borrowed'].includes(r.status))
+      .map((r) => ({ request_id: r.key, start_date: r.start, end_date: r.end, status: r.status }));
+    const created = at(addDays(today, -30 + i));
+    batch.set(db.doc(`items/${it.key}`), {
+      owner_id: it.owner, block_id: BLOCKS[owner.block].postal, title: it.title, description: it.description,
+      category: it.category, condition: it.condition, max_days: it.max_days, available: true, photo_id: photoId,
+      deleted: false, bookings, created_at: created, updated_at: created,
+    });
+  });
+
+  for (const r of reqs) {
+    const item = ITEMS.find((i) => i.key === r.item);
+    const block = BLOCKS[USERS.find((u) => u.key === item.owner).block].postal;
+    const when = at(r.start < today ? addDays(r.start, -2) : addDays(today, -1));
+    batch.set(db.doc(`requests/${r.key}`), {
+      item_id: r.item, borrower_id: r.borrower, lender_id: item.owner, block_id: block,
+      start_date: r.start, end_date: r.end, note: r.note, status: r.status, created_at: when, updated_at: when,
+    });
+    r.msgs.forEach(([who, body], n) => {
+      batch.set(db.doc(`requests/${r.key}/messages/m${n}`), { sender_id: who, body, created_at: Timestamp.fromMillis(when.toMillis() + (n + 1) * 37 * 60000) });
+    });
+    for (const [who, stars, comment] of r.ratings ?? []) {
+      const lender = who === item.owner;
+      batch.set(db.doc(`ratings/${r.key}_${who}`), {
+        request_id: r.key, rater_id: who, ratee_id: lender ? r.borrower : item.owner, ratee_role: lender ? 'borrower' : 'lender',
+        block_id: block, item_title: item.title, stars, comment, created_at: at(r.end, 20),
+      });
+    }
+  }
+  await batch.commit();
 }
 
-// CLI: `npm run seed` wipes the database and uploads, then reseeds.
+// CLI: `node scripts/seed.js` (inside `firebase emulators:exec`) or `npm run seed` while `npm run dev` is running.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { openDb } = await import('./db.js');
-  const { DB_PATH, UPLOADS_DIR } = await import('./config.js');
-  if (process.argv.includes('--reset')) {
-    for (const f of [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`]) fs.rmSync(f, { force: true });
-    fs.rmSync(UPLOADS_DIR, { recursive: true, force: true });
+  try {
+    await clearEmulators();
+    await seed();
+    console.log(`Seeded the emulators. Log in as aisha@blockshare.test / ${SEED_PASSWORD}`);
+    process.exit(0);
+  } catch (e) {
+    console.error(e.message);
+    process.exit(1);
   }
-  const db = openDb(DB_PATH);
-  if (!isEmpty(db)) {
-    console.log('Database already has data; use `npm run seed` (with --reset) to start fresh.');
-  } else {
-    seed(db, UPLOADS_DIR);
-    console.log(`Seeded ${DB_PATH}. Log in as aisha@blockshare.test / ${SEED_PASSWORD}`);
-  }
-  db.close();
 }

@@ -1,8 +1,7 @@
 node_modules/
 dist/
-data/*.db
-data/*.db-*
-uploads/
 .env
 .env.*
 .DS_Store
+!.env.example
+*-debug.log

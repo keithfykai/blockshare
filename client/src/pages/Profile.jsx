@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, setToken } from '../api.js';
+import { api } from '../api.js';
 import { useApp } from '../App.jsx';
 import { ErrorNote, Loading, Section } from '../ui.jsx';
 import { ProfileHeader, Ratings } from './UserProfile.jsx';
@@ -12,6 +12,7 @@ export default function Profile() {
   const [error, setError] = useState('');
   const [pwError, setPwError] = useState('');
   const [delError, setDelError] = useState('');
+  const [delPw, setDelPw] = useState('');
 
   useEffect(() => { api.get(`/api/users/${me.id}`).then(setFull).catch(() => {}); }, [me]);
 
@@ -31,15 +32,13 @@ export default function Profile() {
   }
   async function logout() {
     await api.post('/api/auth/logout').catch(() => {});
-    setToken(null);
     window.location.hash = '/';
     setMe(null);
   }
   async function deleteAccount() {
-    if (!confirm('Delete your account, listings, loan history and messages? This cannot be undone.')) return;
+    if (!confirm('Delete your account and listings? This cannot be undone.')) return;
     try {
-      await api.del('/api/me');
-      setToken(null);
+      await api.del('/api/me', { password: delPw });
       window.location.hash = '/';
       setMe(null);
     } catch (err) { setDelError(err.message); }
@@ -81,9 +80,12 @@ export default function Profile() {
       </Section>
 
       <Section title="Danger zone" defaultOpen={false}>
-        <p className="muted">Deleting your account removes your listings, requests, messages and ratings. You'll need to finish or cancel active loans first.</p>
+        <p className="muted">Deleting your account removes your profile and listings. Past loans, messages and ratings stay in your neighbours' history under "Former resident". You'll need to finish or cancel active loans first.</p>
+        <label className="field"><span>Confirm with your password</span>
+          <input type="password" autoComplete="current-password" value={delPw} onChange={(e) => setDelPw(e.target.value)} />
+        </label>
         <ErrorNote error={delError} />
-        <button className="btn btn-danger" onClick={deleteAccount}>Delete my account</button>
+        <button className="btn btn-danger" disabled={!delPw} onClick={deleteAccount}>Delete my account</button>
       </Section>
     </>
   );

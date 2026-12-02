@@ -1,0 +1,232 @@
+rules_version = '2';
+
+// BlockShare security rules. These replace the old Express API's checks:
+// block privacy, owner-only edits, the 10-resident cap, the loan state machine,
+// date limits, messaging between the two parties, and rating rules.
+// Not enforceable here (needs a query): overlapping bookings and "no active loans"
+// before deleting a listing/account. The client checks those.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() { return request.auth != null; }
+    function uid() { return request.auth.uid; }
+    function doc(path) { return /databases/$(database)/documents/$(path); }
+    function userPath(id) { return /databases/$(database)/documents/users/$(id); }
+    function blockPath(id) { return /databases/$(database)/documents/blocks/$(id); }
+    function itemPath(id) { return /databases/$(database)/documents/items/$(id); }
+    function requestPath(id) { return /databases/$(database)/documents/requests/$(id); }
+    function myBlock() { return get(userPath(uid())).data.block_id; }
+
+    function isStr(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    function isDate(v) { return v is string && v.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'); }
+    function toTs(d) {
+      let p = d.split('-');
+      return timestamp.date(int(p[0]), int(p[1]), int(p[2]));
+    }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function onlyChanged(keys) { return changed().hasOnly(keys); }
+    function unchanged(keys) { return !changed().hasAny(keys); }
+
+    // Start is today or later in Singapore time (UTC+8); length within the item's limit.
+    function validDates(s, e, maxDays) {
+      return isDate(s) && isDate(e)
+        && toTs(e) >= toTs(s)
+        && toTs(s) > request.time + duration.value(8, 'h') - duration.value(1, 'd')
+        && toTs(e) - toTs(s) <= duration.value(maxDays - 1, 'd');
+    }
+
+    // ---------- blocks (one per postal code; memberCount capped at 10) ----------
+    match /blocks/{postal} {
+      allow read: if true; // the join screen shows the block name before sign-up
+
+      allow create: if signedIn()
+        && postal.matches('[0-9]{6}')
+        && request.resource.data.keys().hasOnly(['postal_code', 'name', 'memberCount', 'created_at'])
+        && request.resource.data.postal_code == postal
+        && isStr(request.resource.data.name, 1, 80)
+        && request.resource.data.memberCount == 1
+        && request.resource.data.created_at == request.time
+        && !exists(userPath(uid()))
+        && getAfter(userPath(uid())).data.block_id == postal;
+
+      allow update: if signedIn() && onlyChanged(['memberCount']) && (
+        // joining: +1 together with creating my profile in this block
+        (request.resource.data.memberCount == resource.data.memberCount + 1
+          && request.resource.data.memberCount <= 10
+          && !exists(userPath(uid()))
+          && getAfter(userPath(uid())).data.block_id == postal)
+        // leaving: -1 together with deleting my profile
+        || (request.resource.data.memberCount == resource.data.memberCount - 1
+          && get(userPath(uid())).data.block_id == postal
+          && !existsAfter(userPath(uid())))
+      );
+    }
+
+    // ---------- users (profiles; email stays in Firebase Auth only) ----------
+    function validProfile(d) {
+      return isStr(d.name, 1, 60) && isStr(d.unit, 0, 20) && isStr(d.bio, 0, 300);
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (userId == uid() || resource.data.block_id == myBlock());
+
+      allow create: if signedIn() && userId == uid()
+        && request.resource.data.keys().hasOnly(['block_id', 'name', 'unit', 'bio', 'created_at'])
+        && validProfile(request.resource.data)
+        && request.resource.data.created_at == request.time
+        // the block's member count must go up by one in the same write
+        && getAfter(blockPath(request.resource.data.block_id)).data.memberCount ==
+           (exists(blockPath(request.resource.data.block_id))
+             ? get(blockPath(request.resource.data.block_id)).data.memberCount + 1 : 1);
+
+      allow update: if signedIn() && userId == uid()
+        && onlyChanged(['name', 'unit', 'bio'])
+        && validProfile(request.resource.data);
+
+      allow delete: if signedIn() && userId == uid()
+        && getAfter(blockPath(resource.data.block_id)).data.memberCount ==
+           get(blockPath(resource.data.block_id)).data.memberCount - 1;
+    }
+
+    // ---------- items (soft-deleted, never hard-deleted) ----------
+    function validItem(d) {
+      return d.keys().hasOnly(['owner_id', 'block_id', 'title', 'description', 'category', 'condition',
+                               'max_days', 'available', 'photo_id', 'deleted', 'bookings', 'created_at', 'updated_at'])
+        && isStr(d.title, 1, 80) && isStr(d.description, 0, 1000)
+        && d.category in ['tools', 'kitchen', 'electronics', 'kids', 'sports', 'party', 'books', 'cleaning', 'travel', 'others']
+        && d.condition in ['like new', 'good', 'fair', 'well used']
+        && d.max_days is int && d.max_days >= 1 && d.max_days <= 60
+        && d.available is bool && d.deleted is bool
+        && (d.photo_id == null || d.photo_id is string)
+        && d.bookings is list && d.bookings.size() <= 50
+        && d.updated_at == request.time;
+    }
+
+    match /items/{itemId} {
+      allow read: if signedIn() && resource.data.block_id == myBlock();
+
+      allow create: if signedIn()
+        && validItem(request.resource.data)
+        && request.resource.data.owner_id == uid()
+        && request.resource.data.block_id == myBlock()
+        && request.resource.data.deleted == false
+        && request.resource.data.bookings.size() == 0
+        && request.resource.data.created_at == request.time;
+
+      allow update: if signedIn()
+        && resource.data.owner_id == uid()
+        && resource.data.deleted == false
+        && validItem(request.resource.data)
+        && unchanged(['owner_id', 'block_id', 'created_at']);
+    }
+
+    // ---------- photos (compressed data URLs, one doc per photo) ----------
+    match /photos/{photoId} {
+      allow read: if signedIn() && resource.data.block_id == myBlock();
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['owner_id', 'block_id', 'data'])
+        && request.resource.data.owner_id == uid()
+        && request.resource.data.block_id == myBlock()
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 800000
+        && request.resource.data.data.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+');
+      allow delete: if signedIn() && resource.data.owner_id == uid();
+    }
+
+    // ---------- borrow requests / loans ----------
+    function lenderTransition() {
+      let from = resource.data.status;
+      let to = request.resource.data.status;
+      return resource.data.lender_id == uid() && onlyChanged(['status', 'updated_at']) && (
+        (from == 'pending' && to in ['approved', 'declined'])
+        || (from == 'approved' && to in ['borrowed', 'cancelled'])
+        || (from == 'borrowed' && to == 'returned'));
+    }
+    function borrowerCancel() {
+      return resource.data.borrower_id == uid() && onlyChanged(['status', 'updated_at'])
+        && resource.data.status in ['pending', 'approved'] && request.resource.data.status == 'cancelled';
+    }
+    function borrowerEdit() {
+      let d = request.resource.data;
+      return resource.data.borrower_id == uid() && resource.data.status == 'pending'
+        && onlyChanged(['start_date', 'end_date', 'note', 'updated_at'])
+        && isStr(d.note, 0, 500)
+        && validDates(d.start_date, d.end_date, get(itemPath(d.item_id)).data.max_days);
+    }
+
+    match /requests/{reqId} {
+      allow read: if signedIn() && (resource.data.borrower_id == uid() || resource.data.lender_id == uid());
+
+      allow create: if signedIn() && requestCreateOk(request.resource.data, get(itemPath(request.resource.data.item_id)).data);
+
+      function requestCreateOk(d, item) {
+        return d.keys().hasOnly(['item_id', 'borrower_id', 'lender_id', 'block_id', 'start_date', 'end_date',
+                                 'note', 'status', 'created_at', 'updated_at'])
+          && d.borrower_id == uid()
+          && d.status == 'pending'
+          && item.block_id == myBlock()
+          && d.block_id == item.block_id
+          && d.lender_id == item.owner_id
+          && item.owner_id != uid()
+          && item.available == true && item.deleted == false
+          && isStr(d.note, 0, 500)
+          && validDates(d.start_date, d.end_date, item.max_days)
+          && d.created_at == request.time && d.updated_at == request.time;
+      }
+
+      allow update: if signedIn()
+        && request.resource.data.updated_at == request.time
+        && (lenderTransition() || borrowerCancel() || borrowerEdit());
+
+      allow delete: if signedIn() && (
+        (resource.data.borrower_id == uid() && resource.data.status in ['pending', 'declined', 'cancelled'])
+        || (resource.data.lender_id == uid() && resource.data.status in ['declined', 'cancelled']));
+
+      // messages between the lender and the borrower only
+      match /messages/{msgId} {
+        function isParticipant(r) { return r.borrower_id == uid() || r.lender_id == uid(); }
+        allow read: if signedIn() && isParticipant(get(requestPath(reqId)).data);
+        allow create: if signedIn()
+          && isParticipant(getAfter(requestPath(reqId)).data)
+          && request.resource.data.keys().hasOnly(['sender_id', 'body', 'created_at'])
+          && request.resource.data.sender_id == uid()
+          && isStr(request.resource.data.body, 1, 1000)
+          && request.resource.data.created_at == request.time;
+        allow update: if signedIn() && resource.data.sender_id == uid()
+          && isParticipant(get(requestPath(reqId)).data)
+          && onlyChanged(['body']) && isStr(request.resource.data.body, 1, 1000);
+        allow delete: if signedIn() && resource.data.sender_id == uid()
+          && isParticipant(get(requestPath(reqId)).data);
+      }
+    }
+
+    // ---------- ratings (id = <requestId>_<raterUid>, so one per person per loan) ----------
+    function ratingCreateOk(ratingId, d, r) {
+      return ratingId == d.request_id + '_' + uid()
+        && d.keys().hasOnly(['request_id', 'rater_id', 'ratee_id', 'ratee_role', 'block_id', 'item_title',
+                             'stars', 'comment', 'created_at'])
+        && d.rater_id == uid()
+        && r.status == 'returned'
+        && (r.borrower_id == uid() || r.lender_id == uid())
+        && d.ratee_id == (r.lender_id == uid() ? r.borrower_id : r.lender_id)
+        && d.ratee_role == (r.lender_id == uid() ? 'borrower' : 'lender')
+        && d.block_id == r.block_id
+        && d.item_title == get(itemPath(r.item_id)).data.title
+        && d.stars is int && d.stars >= 1 && d.stars <= 5
+        && isStr(d.comment, 0, 300)
+        && d.created_at == request.time;
+    }
+
+    match /ratings/{ratingId} {
+      allow read: if signedIn() && resource.data.block_id == myBlock();
+      allow create: if signedIn()
+        && ratingCreateOk(ratingId, request.resource.data, get(requestPath(request.resource.data.request_id)).data);
+      allow update: if signedIn() && resource.data.rater_id == uid()
+        && onlyChanged(['stars', 'comment'])
+        && request.resource.data.stars is int && request.resource.data.stars >= 1 && request.resource.data.stars <= 5
+        && isStr(request.resource.data.comment, 0, 300);
+      allow delete: if signedIn() && resource.data.rater_id == uid();
+    }
+  }
+}

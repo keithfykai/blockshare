@@ -23,15 +23,24 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/setup-java@v4 # the Firestore emulator used by the tests needs Java
+        with:
+          distribution: temurin
+          java-version: 21
       - run: npm ci
       - run: npm test
       - name: Build
         run: npm run build
         env:
           VITE_BASE: /blockshare/
-          # Public URL of the API on Render (repo Settings → Variables → Actions)
-          VITE_API_BASE: ${{ vars.API_BASE_URL }}
-          VITE_SHOW_DEMO: '1'
+          # Firebase web config (public identifiers, not secrets): Settings → Secrets and variables → Actions → Variables
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ vars.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+          VITE_FIREBASE_MEASUREMENT_ID: ${{ vars.VITE_FIREBASE_MEASUREMENT_ID }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

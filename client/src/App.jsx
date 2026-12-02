@@ -92,7 +92,7 @@ export default function App() {
       <div className="boot">
         <div className="center">
           <span className="spinner" /> Loading BlockShare…
-          {slow && <p className="muted small">Waking up the server. This can take up to a minute after it has been idle.</p>}
+          {slow && <p className="muted small">Still connecting… check your internet connection.</p>}
         </div>
       </div>
     );
