@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import { AppContext } from './appContext.js';
 import Auth from './pages/Auth.jsx';
+import Onboarding from './pages/Onboarding.jsx';
 import Browse from './pages/Browse.jsx';
 import ItemDetail from './pages/ItemDetail.jsx';
 import ItemForm from './pages/ItemForm.jsx';
@@ -76,7 +77,7 @@ export default function App() {
 
   // Count of loans needing my attention (incoming pending + overdue), refreshed on navigation.
   useEffect(() => {
-    if (!me) return;
+    if (!me?.block) return;
     api.get('/api/requests').then((rs) =>
       setBadge(rs.filter((r) => (r.role === 'lender' && r.status === 'pending' && !r.expired) || r.overdue).length),
     ).catch(() => {});
@@ -98,6 +99,15 @@ export default function App() {
     return (
       <AppContext.Provider value={ctx}>
         <Auth />
+        <Toast toast={toast} />
+      </AppContext.Provider>
+    );
+  }
+
+  if (!me.block) { // signed in, but email not verified or no block joined yet
+    return (
+      <AppContext.Provider value={ctx}>
+        <Onboarding />
         <Toast toast={toast} />
       </AppContext.Provider>
     );
