@@ -1,0 +1,143 @@
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { api } from './api.js';
+import Auth from './pages/Auth.jsx';
+import Browse from './pages/Browse.jsx';
+import ItemDetail from './pages/ItemDetail.jsx';
+import ItemForm from './pages/ItemForm.jsx';
+import MyListings from './pages/MyListings.jsx';
+import Loans from './pages/Loans.jsx';
+import LoanDetail from './pages/LoanDetail.jsx';
+import Neighbours from './pages/Neighbours.jsx';
+import UserProfile from './pages/UserProfile.jsx';
+import Profile from './pages/Profile.jsx';
+
+const Ctx = createContext(null);
+export const useApp = () => useContext(Ctx);
+
+export function navigate(to) {
+  window.location.hash = to;
+}
+
+function useHashRoute() {
+  const get = () => window.location.hash.replace(/^#/, '') || '/';
+  const [route, setRoute] = useState(get);
+  useEffect(() => {
+    const on = () => {
+      setRoute(get());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, []);
+  return route;
+}
+
+function match(route) {
+  const parts = route.split('?')[0].split('/').filter(Boolean);
+  const [a, b, c] = parts;
+  if (!a) return [Browse, {}];
+  if (a === 'item' && b === 'new') return [ItemForm, {}];
+  if (a === 'item' && b && c === 'edit') return [ItemForm, { id: b }];
+  if (a === 'item' && b) return [ItemDetail, { id: b }];
+  if (a === 'mine') return [MyListings, {}];
+  if (a === 'loans' && b) return [LoanDetail, { id: b }];
+  if (a === 'loans') return [Loans, {}];
+  if (a === 'neighbours') return [Neighbours, {}];
+  if (a === 'user' && b) return [UserProfile, { id: b }];
+  if (a === 'me') return [Profile, {}];
+  return [Browse, {}];
+}
+
+const NAV = [
+  { to: '/', label: 'Browse', icon: '🔎', match: (r) => r === '/' || r.startsWith('/item/') && !r.endsWith('/edit') },
+  { to: '/mine', label: 'My items', icon: '📦', match: (r) => r.startsWith('/mine') || r.endsWith('/edit') || r === '/item/new' },
+  { to: '/loans', label: 'Loans', icon: '🔁', match: (r) => r.startsWith('/loans') },
+  { to: '/neighbours', label: 'Neighbours', icon: '👋', match: (r) => r.startsWith('/neighbours') || r.startsWith('/user/') },
+  { to: '/me', label: 'Me', icon: '🙂', match: (r) => r === '/me' },
+];
+
+export default function App() {
+  const [me, setMe] = useState(undefined); // undefined = loading, null = logged out
+  const [meta, setMeta] = useState({ categories: [], conditions: [] });
+  const [toast, setToast] = useState(null);
+  const [badge, setBadge] = useState(0);
+  const route = useHashRoute();
+
+  const notify = useCallback((msg, kind = 'ok') => {
+    setToast({ msg, kind, id: Date.now() });
+  }, []);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    api.get('/api/meta').then(setMeta).catch(() => {});
+    api.get('/api/me').then(setMe).catch(() => setMe(null));
+  }, []);
+
+  // Count of loans needing my attention (incoming pending + overdue), refreshed on navigation.
+  useEffect(() => {
+    if (!me) return;
+    api.get('/api/requests').then((rs) =>
+      setBadge(rs.filter((r) => (r.role === 'lender' && r.status === 'pending') || r.overdue).length),
+    ).catch(() => {});
+  }, [me, route]);
+
+  if (me === undefined) return <div className="boot">Loading BlockShare…</div>;
+  const ctx = { me, setMe, meta, notify, catOf: (id) => meta.categories.find((c) => c.id === id) ?? { label: id, icon: '📦' } };
+
+  if (!me) {
+    return (
+      <Ctx.Provider value={ctx}>
+        <Auth />
+        <Toast toast={toast} />
+      </Ctx.Provider>
+    );
+  }
+
+  const [Page, params] = match(route);
+  return (
+    <Ctx.Provider value={ctx}>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <a href="#/" className="brand">
+            <span className="brand-mark">🏢</span>
+            <span>
+              <strong>BlockShare</strong>
+              <small>{me.block.name}</small>
+            </span>
+          </a>
+          <nav className="topnav">
+            {NAV.map((n) => (
+              <a key={n.to} href={`#${n.to}`} className={n.match(route) ? 'active' : ''}>
+                {n.label}
+                {n.to === '/loans' && badge > 0 && <span className="dot">{badge}</span>}
+              </a>
+            ))}
+          </nav>
+          <a href="#/item/new" className="btn btn-primary btn-sm hide-mobile">+ Lend an item</a>
+        </div>
+      </header>
+      <main className="container" key={route}>
+        <Page {...params} />
+      </main>
+      <a href="#/item/new" className="fab show-mobile" aria-label="Lend an item">+</a>
+      <nav className="tabbar">
+        {NAV.map((n) => (
+          <a key={n.to} href={`#${n.to}`} className={n.match(route) ? 'active' : ''}>
+            <span className="tab-icon">{n.icon}{n.to === '/loans' && badge > 0 && <span className="dot">{badge}</span>}</span>
+            <span>{n.label}</span>
+          </a>
+        ))}
+      </nav>
+      <Toast toast={toast} />
+    </Ctx.Provider>
+  );
+}
+
+function Toast({ toast }) {
+  if (!toast) return null;
+  return <div key={toast.id} className={`toast toast-${toast.kind}`} role="status">{toast.msg}</div>;
+}
