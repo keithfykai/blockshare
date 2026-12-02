@@ -631,8 +631,9 @@ export function createBackend(app, { today = sgToday } = {}) {
       if (b.status === 'approved' && !(await get(ref('users', r.borrower_id)))?.exists()) {
         fail(409, 'This neighbour has left BlockShare, so the request can no longer be approved');
       }
-      const batch = writeBatch(db);
+      let batch = writeBatch(db);
       batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
+      let freesBooking = false;
       if (role === 'lender') {
         const itemSnap = await getDoc(ref('items', r.item_id));
         const item = itemSnap.data();
@@ -644,9 +645,19 @@ export function createBackend(app, { today = sgToday } = {}) {
         const item = itemSnap.data();
         if (item && !item.deleted && (item.bookings ?? []).some((x) => x.request_id === r.id)) {
           batch.update(itemSnap.ref, { bookings: bookingsWith(item, r, b.status), updated_at: serverTimestamp() });
+          freesBooking = true;
         }
       }
-      await batch.commit();
+      try {
+        await batch.commit();
+      } catch (e) {
+        // The owner changed the item's bookings between our read and write, so the rules refused
+        // the booking edit. Still cancel; the owner's next syncBookings frees the dates.
+        if (!freesBooking || e?.code !== 'permission-denied') throw e;
+        batch = writeBatch(db);
+        batch.update(ref('requests', id), { status: b.status, updated_at: serverTimestamp() });
+        await batch.commit();
+      }
     }
     return requestView(id, (await getDoc(ref('requests', id))).data(), me, await blockUsers(me.block_id));
   });
