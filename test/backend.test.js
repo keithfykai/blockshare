@@ -170,6 +170,42 @@ describe('auth & profile (users CRUD)', () => {
   });
 });
 
+describe('account deletion closes pending requests (#6)', () => {
+  test('borrower leaves: their pending request is cancelled and cannot be approved', async () => {
+    const mk = await as('marcus'); // pending air-fryer request to Aisha
+    await mk.call('DELETE', '/api/me', { password: SEED_PASSWORD });
+    const a = await as('aisha');
+    const r = await a.call('GET', '/api/requests/airfryer');
+    assert.equal(r.status, 'cancelled');
+    assert.equal(r.borrower_name, 'Former resident');
+    await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'approved' }), 409);
+    assert.equal((await a.call('GET', '/api/items/airfryer')).bookings.length, 0);
+  });
+
+  test('lender leaves: incoming pending requests are declined', async () => {
+    const a = await as('aisha');
+    await a.call('PATCH', '/api/requests/overdue', { status: 'returned' }); // drill back from Ben
+    await a.call('PATCH', '/api/requests/projector', { status: 'cancelled' }); // her own approved borrow
+    await a.call('DELETE', '/api/me', { password: SEED_PASSWORD });
+    const mk = await as('marcus');
+    const r = await mk.call('GET', '/api/requests/airfryer');
+    assert.equal(r.status, 'declined');
+    assert.equal(r.item_deleted, true);
+    const pr = await as('priya');
+    assert.equal((await pr.call('GET', '/api/requests/projector')).status, 'cancelled');
+  });
+
+  test('approving a request whose borrower no longer exists is refused', async () => {
+    // a pending request left behind by an account deleted before this fix
+    const { getFirestore: adminDb } = await import('firebase-admin/firestore');
+    await adminDb().doc('users/marcus').delete();
+    const a = await as('aisha');
+    await rejects(a.call('PATCH', '/api/requests/airfryer', { status: 'approved' }), 409, /left BlockShare/);
+    assert.equal((await a.call('GET', '/api/requests/airfryer')).status, 'pending');
+    await a.call('PATCH', '/api/requests/airfryer', { status: 'declined' }); // can still be cleared
+  });
+});
+
 describe('items CRUD', () => {
   test('create and read back, with and without a photo', async () => {
     const a = await as('aisha');
