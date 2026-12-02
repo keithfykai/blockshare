@@ -58,7 +58,8 @@ Open http://localhost:5173. `npm run dev` starts the Firebase **emulators** (Aut
 | Command | What it does |
 |---|---|
 | `npm run dev` | Emulators + seed + Vite dev server |
-| `npm test` | 29 tests against their own emulator instance (works while `dev` runs) |
+| `npm test` | 38 tests against their own emulator instance (works while `dev` runs) |
+| `npm run test:coverage` | Same tests with a coverage report for `client/` |
 | `npm run seed` | Re-seeds the running dev emulators |
 | `npm run build` | Production build into `dist/` (reads `.env.production.local`) |
 | `npm run deploy:rules` | Deploys `firestore.rules` to the real project (`firebase login` first) |
