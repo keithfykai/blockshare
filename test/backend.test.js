@@ -304,6 +304,21 @@ describe('borrow requests / loans CRUD', () => {
     assert.equal((await priya.call('GET', '/api/items/airfryer')).bookings.length, 0);
   });
 
+  test('a loan the borrower cancelled does not block approving another request for those dates', async () => {
+    const a = await as('aisha');
+    const mk = await as('marcus');
+    const ben = await as('ben');
+    // Ben asks for the same dates as Marcus's pending air fryer request; Aisha approves Marcus first.
+    const benReq = await ben.call('POST', '/api/requests', { item_id: 'airfryer', start_date: addDays(TODAY, 2), end_date: addDays(TODAY, 4) });
+    await a.call('PATCH', '/api/requests/airfryer', { status: 'approved' });
+    await rejects(a.call('PATCH', `/api/requests/${benReq.id}`, { status: 'approved' }), 409, /overlap/);
+    // Marcus (the borrower) cancels. He can't touch the item, so its bookings are stale until the lender syncs.
+    await mk.call('PATCH', '/api/requests/airfryer', { status: 'cancelled' });
+    assert.equal((await a.call('PATCH', `/api/requests/${benReq.id}`, { status: 'approved' })).status, 'approved');
+    const bookings = (await a.call('GET', '/api/items/airfryer')).bookings;
+    assert.deepEqual(bookings, [{ start_date: addDays(TODAY, 2), end_date: addDays(TODAY, 4), status: 'approved' }]);
+  });
+
   test('borrower can edit dates while pending, and cancel', async () => {
     const mk = await as('marcus');
     const a = await as('aisha');
