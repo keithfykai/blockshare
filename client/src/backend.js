@@ -6,7 +6,7 @@
 // (firestore.rules) are the real enforcement; the checks here give friendly errors.
 import {
   getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, deleteUser,
-  EmailAuthProvider, reauthenticateWithCredential, updatePassword,
+  EmailAuthProvider, reauthenticateWithCredential, updatePassword, sendEmailVerification,
 } from 'firebase/auth';
 import {
   getFirestore, doc, getDoc, getDocs, collection, query, where, writeBatch, runTransaction,
@@ -25,6 +25,15 @@ export class ApiError extends Error {
 const fail = (status, message) => { throw new ApiError(status, message); };
 
 const OPEN = ['pending', 'approved', 'borrowed'];
+const INVITE_DAYS = 7; // keep in sync with inviteLife() in firestore.rules
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I
+const INVITE_RE = /^[A-HJ-NP-Z2-9]{10}$/;
+
+/** A 10-character invite code (~50 bits), e.g. "K7QM2XWD9P". */
+function newInviteCode() {
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return Array.from(bytes, (b) => INVITE_ALPHABET[b % 32]).join('');
+}
 const ACTIVE = ['approved', 'borrowed'];
 const TRANSITIONS = {
   pending: { approved: 'lender', declined: 'lender', cancelled: 'borrower' },
@@ -53,6 +62,7 @@ function translate(err, notFound = 'Not found') {
   if (['auth/invalid-credential', 'auth/wrong-password', 'auth/user-not-found', 'auth/invalid-email'].includes(code)) {
     return new ApiError(401, 'Wrong email or password');
   }
+  if (code === 'auth/user-disabled') return new ApiError(403, 'This account has been closed');
   if (code === 'auth/email-already-in-use') return new ApiError(409, 'That email is already registered');
   if (code === 'auth/weak-password') return new ApiError(400, 'Password must be at least 8 characters');
   if (code === 'auth/too-many-requests') return new ApiError(429, 'Too many attempts. Please wait a minute and try again.');
@@ -102,18 +112,39 @@ export function createBackend(app, { today = sgToday } = {}) {
   const ref = (...path) => doc(db, ...path);
   const get = async (r) => { try { return await getDoc(r); } catch (e) { if (e.code === 'permission-denied') return null; throw e; } };
 
-  async function current() {
+  /** Where the signed-in user is in onboarding: logged in -> email verified -> joined a block. */
+  async function session() {
     await auth.authStateReady();
     const u = auth.currentUser;
     if (!u) fail(401, 'Please log in');
+    if (!u.emailVerified) return { user: u, profile: null };
     const snap = await getDoc(ref('users', u.uid));
-    if (!snap.exists()) fail(401, 'Please log in');
-    return { id: u.uid, email: u.email, ...snap.data() };
+    if (snap.exists() && snap.data().deleted) {
+      await signOut(auth); // removed from the block (account deleted or removed by a moderator)
+      fail(401, 'This account has been closed');
+    }
+    return { user: u, profile: snap.exists() ? snap.data() : null };
+  }
+
+  /** The signed-in, verified resident; every block-scoped route starts here. */
+  async function current() {
+    const { user, profile } = await session();
+    if (!user.emailVerified) fail(403, 'Verify your email address first');
+    if (!profile) fail(403, 'Join your block first');
+    return { id: user.uid, email: user.email, ...profile };
+  }
+
+  /** GET /api/me for every onboarding stage; `block` is null until the user has joined one. */
+  async function meState() {
+    const { user, profile } = await session();
+    if (!profile) return { id: user.uid, email: user.email, email_verified: user.emailVerified, block: null };
+    return { ...(await meView({ id: user.uid, email: user.email, ...profile })), email_verified: true };
   }
 
   async function blockUsers(blockId) {
     const snap = await getDocs(query(collection(db, 'users'), where('block_id', '==', blockId)));
-    return new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    // tombstones (closed accounts) aren't neighbours; their loans show "Former resident"
+    return new Map(snap.docs.filter((d) => !d.data().deleted).map((d) => [d.id, { id: d.id, ...d.data() }]));
   }
 
   async function blockRatings(blockId) {
@@ -355,52 +386,114 @@ export function createBackend(app, { today = sgToday } = {}) {
   });
 
   // ----- auth & profile -----
+  // Signing up only creates the login and sends a verification email. Joining a block is a
+  // separate step (POST /api/blocks/join) once the address is verified.
   on('POST', '/api/auth/signup', async (_, body) => {
-    const name = str(body.name, 'Name', { required: true, max: 60 });
     const email = str(body.email, 'Email', { required: true, max: 120 }).toLowerCase();
     const password = String(body.password ?? '');
-    const postal = str(body.postal_code, 'Postal code', { required: true, max: 6 });
-    const unit = str(body.unit, 'Unit', { max: 20 });
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail(400, 'Enter a valid email');
     if (password.length < 8) fail(400, 'Password must be at least 8 characters');
-    if (!/^\d{6}$/.test(postal)) fail(400, 'Postal code must be 6 digits');
-    const pre = await getDoc(ref('blocks', postal));
-    if (pre.exists() && pre.data().memberCount >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
-    const blockName = str(body.block_name, 'Block name', { max: 80 }) || `Block ${postal}`;
-
     const cred = await createUserWithEmailAndPassword(auth, email, password);
-    try {
-      await runTransaction(db, async (t) => {
-        const b = await t.get(ref('blocks', postal));
-        if (b.exists()) {
-          const n = b.data().memberCount;
-          if (n >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
-          t.update(b.ref, { memberCount: n + 1 });
-        } else {
-          t.set(b.ref, { postal_code: postal, name: blockName, memberCount: 1, created_at: serverTimestamp() });
-        }
-        t.set(ref('users', cred.user.uid), { block_id: postal, name, unit, bio: '', created_at: serverTimestamp() });
-      });
-    } catch (e) {
-      await deleteUser(cred.user).catch(() => {}); // don't leave a login without a profile
-      throw e;
-    }
-    return { status: 201, body: await meView(await current()) };
+    await sendEmailVerification(cred.user).catch(() => {}); // can be re-sent from the verify screen
+    return { status: 201, body: await meState() };
+  });
+
+  on('POST', '/api/auth/verify/resend', async () => {
+    const { user } = await session();
+    if (user.emailVerified) fail(409, 'Your email is already verified');
+    await sendEmailVerification(user);
+    return { status: 204 };
+  });
+
+  /** After clicking the link in the email: refresh the token so the rules see email_verified. */
+  on('POST', '/api/auth/verify/check', async () => {
+    const { user } = await session();
+    await user.reload();
+    await user.getIdToken(true);
+    return meState();
   });
 
   on('POST', '/api/auth/login', async (_, body) => {
     await signInWithEmailAndPassword(auth, String(body.email ?? '').trim().toLowerCase(), String(body.password ?? ''));
+    return meState();
+  });
+
+  // ----- joining a block -----
+  on('POST', '/api/blocks/join', async (_, body) => {
+    const { user, profile } = await session();
+    if (!user.emailVerified) fail(403, 'Verify your email address first');
+    if (profile) fail(409, 'You have already joined a block');
+    const name = str(body.name, 'Name', { required: true, max: 60 });
+    const postal = str(body.postal_code, 'Postal code', { required: true, max: 6 });
+    const unit = str(body.unit, 'Unit', { max: 20 });
+    const invite = str(body.invite, 'Invite code', { max: 20 }).toUpperCase().replace(/[\s-]/g, '');
+    if (!/^\d{6}$/.test(postal)) fail(400, 'Postal code must be 6 digits');
+    const pre = await getDoc(ref('blocks', postal));
+    const residents = pre.exists() ? pre.data().memberCount : 0;
+    if (residents >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
+    if (residents > 0 && !invite) fail(400, 'Ask a neighbour in this block for an invite code');
+    if (residents > 0 && !INVITE_RE.test(invite)) fail(403, 'That invite code is not valid');
+    const blockName = str(body.block_name, 'Block name', { max: 80 }) || `Block ${postal}`;
+
     try {
-      return await meView(await current());
+      await runTransaction(db, async (t) => {
+        const b = await t.get(ref('blocks', postal));
+        const n = b.exists() ? b.data().memberCount : 0;
+        if (n >= MAX_BLOCK_MEMBERS) fail(409, `This block already has the maximum of ${MAX_BLOCK_MEMBERS} residents`);
+        const prof = { block_id: postal, name, unit, bio: '', created_at: serverTimestamp() };
+        if (!b.exists()) {
+          t.set(b.ref, { postal_code: postal, name: blockName, memberCount: 1, created_at: serverTimestamp() });
+        } else if (n === 0) {
+          // an emptied block: the newcomer refounds it and may rename it
+          t.update(b.ref, { memberCount: 1, ...(str(body.block_name, 'Block name', { max: 80 }) ? { name: blockName } : {}) });
+        } else {
+          t.update(b.ref, { memberCount: n + 1 });
+          t.delete(ref('blocks', postal, 'invites', invite)); // single use
+          prof.invite = invite;
+        }
+        t.set(ref('users', user.uid), prof);
+      });
     } catch (e) {
-      await signOut(auth);
+      if (e?.code === 'permission-denied' && invite) fail(403, 'That invite code is invalid or has expired. Ask a neighbour for a new one.');
       throw e;
     }
+    return { status: 201, body: await meState() };
+  });
+
+  // ----- invites (residents let neighbours in) -----
+  const inviteView = (d) => {
+    const created = d.data().created_at?.toDate?.() ?? new Date();
+    return { code: d.id, created_at: ts(d.data().created_at), expires_at: new Date(created.getTime() + INVITE_DAYS * 86400000).toISOString() };
+  };
+
+  on('GET', '/api/invites', async () => {
+    const me = await current();
+    const snap = await getDocs(query(collection(db, 'blocks', me.block_id, 'invites'), where('created_by', '==', me.id)));
+    const cutoff = Date.now() - INVITE_DAYS * 86400000;
+    const [live, expired] = [[], []];
+    for (const d of snap.docs) ((d.data().created_at?.toMillis?.() ?? Date.now()) > cutoff ? live : expired).push(d);
+    await Promise.all(expired.map((d) => deleteDoc(d.ref).catch(() => {}))); // tidy up
+    return live.sort((a, b) => (b.data().created_at?.toMillis?.() ?? 0) - (a.data().created_at?.toMillis?.() ?? 0)).map(inviteView);
+  });
+
+  on('POST', '/api/invites', async () => {
+    const me = await current();
+    const r = ref('blocks', me.block_id, 'invites', newInviteCode());
+    await setDoc(r, { created_by: me.id, created_at: serverTimestamp() });
+    return { status: 201, body: inviteView(await getDoc(r)) };
+  });
+
+  on('DELETE', '/api/invites/:code', async ({ code }) => {
+    const me = await current();
+    const snap = await get(ref('blocks', me.block_id, 'invites', String(code).toUpperCase()));
+    if (!snap?.exists() || snap.data().created_by !== me.id) fail(404, 'Invite not found');
+    await deleteDoc(snap.ref);
+    return { status: 204 };
   });
 
   on('POST', '/api/auth/logout', async () => { await signOut(auth); return { status: 204 }; });
 
-  on('GET', '/api/me', async () => meView(await current()));
+  on('GET', '/api/me', async () => meState());
 
   on('PATCH', '/api/me', async (_, b) => {
     const me = await current();
@@ -417,7 +510,7 @@ export function createBackend(app, { today = sgToday } = {}) {
       await updatePassword(auth.currentUser, String(b.new_password));
     }
     await updateDoc(ref('users', me.id), patch);
-    return meView({ ...me, ...patch });
+    return { ...(await meView({ ...me, ...patch })), email_verified: true };
   });
 
   /** Account deletion: remove every message I sent, one batch per request (keeps each batch's
@@ -451,10 +544,19 @@ export function createBackend(app, { today = sgToday } = {}) {
       if (it.data().photo_id) batch.delete(ref('photos', it.data().photo_id));
     }
     await batch.commit();
+    // my open invites go too (only I can revoke them, and only while I'm a resident)
+    const invites = await getDocs(query(collection(db, 'blocks', me.block_id, 'invites'), where('created_by', '==', me.id)));
+    if (invites.size) {
+      const ib = writeBatch(db);
+      invites.docs.forEach((d) => ib.delete(d.ref));
+      await ib.commit();
+    }
+    // The profile becomes a blank tombstone rather than disappearing, so this login can't
+    // rejoin another block; the slot in my block is freed in the same write.
     await runTransaction(db, async (t) => {
       const blk = await t.get(ref('blocks', me.block_id));
       t.update(blk.ref, { memberCount: blk.data().memberCount - 1 });
-      t.delete(ref('users', me.id));
+      t.update(ref('users', me.id), { name: '', unit: '', bio: '', deleted: true });
     });
     await deleteUser(auth.currentUser);
     return { status: 204 };
